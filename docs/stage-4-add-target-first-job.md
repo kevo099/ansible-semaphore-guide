@@ -120,9 +120,9 @@ with no section in the inventory. It then scans the address with
 `ssh-keyscan` and keeps only the key whose fingerprint matches. As the lab
 folder's owner, it checks a private copy of `lab.ini` with the proposed line
 `NAME ansible_host=ADDRESS`. Ansible must parse the file and select the name
-with `--limit lab`, even on a repeat run. The helper replaces the file in one
-step when adding a line, then appends the verified key to
-`/etc/semaphore/known_hosts`. A mismatch changes nothing and prints
+with `--limit lab`, even on a repeat run. The helper checks for old connection settings,
+stages both files, publishes verified trust first and replaces the inventory
+in one step. A failed inventory replacement restores the earlier trust file. A mismatch changes nothing and prints
 the scanned fingerprints, unverified, so you can investigate. Runs on one lab
 folder take turns; one that waits more than two minutes for another stops and
 changes nothing.
@@ -260,6 +260,10 @@ nothing.
 
 ## Check which hosts Ping selects
 
+Read the [automatic selection check](inventory-checks.md). Run it separately
+with `sudo python3.12 -I controller/check-inventory.py --expect lab-ubuntu` from
+the guide folder, substituting your alias.
+
 After adding a target, start a new **Ping** job. Its first message shows how
 many hosts the limit selected, how many are in `lab`, and how many are outside
 it. For example, after adding a second host, expect
@@ -352,7 +356,7 @@ The natural next step continues on the **Baseline** tab:
 
 3. Run **Baseline apply**. It makes the changes the preview showed. Check the
    banner and the time service on the target.
-4. Run **Baseline apply** again. The recap shows `changed=0` for every host:
+4. Run **Baseline preview**, review it, then run **Baseline apply** again. The recap shows `changed=0` for every host:
    the target is in the managed state.
 
 A run's status can appear before its last output has arrived: wait for the

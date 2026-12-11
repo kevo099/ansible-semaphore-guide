@@ -124,7 +124,7 @@ if [[ $keep_password == no ]]; then
   files+=("$work/sudo-password.hash")
 fi
 
-failed=() added=()
+failed=() added=() fresh=() existing=() prepared=() expected=()
 for target in "${targets[@]}"; do
   address=${target#*@}
   echo
@@ -180,15 +180,24 @@ for target in "${targets[@]}"; do
   else
     grep -E '^(name|group|fingerprint)=' "$work/output.clean" > "$work/lines" || true
   fi
-  add_options=(--from-info --address "$address")
+  add_options=(--batch --from-info --address "$address")
   [[ -z $name ]] || add_options+=(--name "$name")
   [[ -z $lab_dir ]] || add_options+=(--lab-dir "$lab_dir")
   echo
   echo "Nothing to paste: this command passes those lines on. Adding $address on this controller, which needs sudo here:"
   # add-target.sh's closing hint is for a run by hand; this command ends with its own.
-  if sudo bash "$here/add-target.sh" "${add_options[@]}" < "$work/lines" | sed -e '/^Next: run the Ping template/,$d'; then
+  if sudo bash "$here/add-target.sh" "${add_options[@]}" < "$work/lines" | tee "$work/enrollment" | sed -e '/^Enrollment /d' -e '/^Next: run the Ping template/,$d'; then
+    enrollment=$(grep -E '^Enrollment (added|existing) [A-Za-z0-9][A-Za-z0-9._-]*$' "$work/enrollment" || true)
+    if [[ -z $enrollment || $enrollment == *$'\n'* ]]; then
+      echo "Cannot verify the saved alias for $target. Check the installed helpers."
+      failed+=("$target")
+      continue
+    fi
+    expected+=(--expect "${enrollment##* }=$address")
+    if [[ $enrollment == "Enrollment existing "* ]]; then existing+=("$target"); else fresh+=("$target"); fi
     added+=("$target")
   else
+    prepared+=("$target")
     echo "$target is prepared, but add-target.sh did not add it; its message above says what it needs."
     [[ -n $name ]] || echo "If it asks for a name, run this again for that machine alone with --name NAME."
     failed+=("$target")
@@ -197,9 +206,17 @@ done
 
 echo
 [[ ${#added[@]} -eq 0 ]] || echo "Prepared and in the inventory: ${added[*]}"
+[[ ${#fresh[@]} -eq 0 ]] || echo "Added or trust repaired: ${fresh[*]}"
+[[ ${#existing[@]} -eq 0 ]] || echo "Already present: ${existing[*]}"
+[[ ${#prepared[@]} -eq 0 ]] || echo "Prepared only: ${prepared[*]}"
+selection=0
+if [[ ${#expected[@]} -gt 0 ]]; then
+  sudo python3.12 -I "$here/check-inventory.py" --lab-dir "${lab_dir:-/opt/ansible-lab}" "${expected[@]}" || selection=1
+fi
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "Not finished: ${failed[*]}"
   exit 1
 fi
+[[ $selection == 0 ]] || stop 'Inventory and trust saved. Correct the Ping selection before running jobs.'
 echo 'Next: give Semaphore the sudo password once, sudo python3.12 controller/lab-sudo.py,'
 echo 'then run the Ping and Baseline preview templates.'

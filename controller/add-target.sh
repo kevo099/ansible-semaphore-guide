@@ -17,8 +17,8 @@
 # target from offering its Ed25519 host key.
 #   sudo ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
 # The script compares each scanned key against that fingerprint. It checks with Ansible
-# that the lab group selects the target, replaces the inventory as a whole, then records
-# the matching key. A mismatch or a disconnected group leaves both files unchanged.
+# that the lab group selects the target, stages both files, then publishes the verified
+# key before the inventory. A mismatch or a disconnected group leaves both files unchanged.
 # Running it again for a host it added, with the same values, changes nothing. A rebuilt
 # VM keeps its inventory line but has a new host key: the script prints the commands
 # that remove the old key, and once that is done it trusts the verified new key without
@@ -84,7 +84,7 @@ finally:
   [[ $too_long == no ]] || { echo "The paste is longer than 64 KiB; paste one VM's lines at a time."; exit 2; }
 fi
 
-name='' address='' group='' fingerprint='' lab_dir=/opt/ansible-lab known_hosts=/etc/semaphore/known_hosts
+batch=no name='' address='' group='' fingerprint='' lab_dir=/opt/ansible-lab known_hosts=/etc/semaphore/known_hosts
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --name) [[ $# -ge 2 ]] || missing "$1"; name="$2"; shift ;;
@@ -94,6 +94,7 @@ while [[ $# -gt 0 ]]; do
     --lab-dir) [[ $# -ge 2 ]] || missing "$1"; lab_dir="$2"; shift ;;
     --known-hosts) [[ $# -ge 2 ]] || missing "$1"; known_hosts="$2"; shift ;;
     --from-info) ;;
+    --batch) batch=yes ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1"; exit 2 ;;
   esac
@@ -137,6 +138,20 @@ inventory="$lab_dir/inventories/lab.ini"
 # checks below before either writes, and add its line and its key twice.
 { exec 9<"$lab_dir/inventories"; } 2>/dev/null || { echo 'Missing inventory or known-hosts file.'; exit 1; }
 flock -w 120 9 || { echo "Another add-target.sh run is changing $lab_dir; run this again when it has finished."; exit 1; }
+# A hard link to the previous trust file survives even an interrupted process.
+known_dir=$(dirname -- "$known_hosts")
+# Two lab directories can share the service's trust file. Lock its parent too,
+# since the trust file itself is replaced on a successful edit.
+if [[ ! $known_dir -ef $lab_dir/inventories ]]; then
+  { exec 8<"$known_dir"; } 2>/dev/null || { echo 'Missing inventory or known-hosts file.'; exit 1; }
+  flock -w 120 8 || { echo "Another edit is using $known_hosts. Retry when it finishes."; exit 1; }
+fi
+saved_key="$known_dir/.$(basename -- "$known_hosts").before-add"
+if [[ -e $saved_key || -L $saved_key ]]; then
+  echo "Interrupted addition. Compare $known_hosts with $saved_key and the inventory before retrying."
+  echo "After checking both files, move the saved copy aside or restore it if the addition did not finish."
+  exit 1
+fi
 [[ -f "$inventory" && -f "$known_hosts" ]] || { echo 'Missing inventory or known-hosts file.'; exit 1; }
 # As in remove-target.sh, never fall back to root to write an editor's inventory.
 for file in "$inventory" "$known_hosts"; do
@@ -154,11 +169,31 @@ fi
 writer=()
 if [[ $lab_owner != root ]]; then writer=(runuser -u "$lab_owner" --); fi
 
+candidate='' new_key='' scan='' matched='' linked=no
+finish() {
+  if [[ $linked == yes ]]; then
+    # A signal can arrive immediately after mv, before the next shell assignment.
+    if [[ -n $candidate && -e $candidate && ! $saved_key -ef $known_hosts ]]; then
+      mv -fT -- "$saved_key" "$known_hosts" ||
+        echo "Could not restore $known_hosts. Its original is $saved_key. Check both files before retrying." >&2
+    else
+      rm -f -- "$saved_key"
+    fi
+  fi
+  [[ -z $candidate ]] || "${writer[@]}" rm -f -- "$candidate"
+  rm -f -- "$scan" "$matched" "$new_key"
+}
+trap finish EXIT
+trap 'exit 130' HUP INT TERM
+
 # Check the proposed inventory with the same host pattern and limit as Ping. A group
 # header alone does not imply membership in lab. Check existing entries too, since
 # an edit after onboarding can disconnect a whole group. Never widen the scope here.
 check_inventory() {
-  "${writer[@]}" python3 -I - "$inventory" "$group" "$1" "$address" "$2" <<'PY'
+  candidate=$("${writer[@]}" mktemp "$lab_dir/inventories/.lab.XXXXXX.ini")
+  original_hash=$("${writer[@]}" sha256sum -- "$inventory")
+  "${writer[@]}" python3 -I - "$inventory" "$group" "$1" "$address" "$2" "$candidate" <<'PY'
+import json
 import os
 from pathlib import Path
 import re
@@ -169,7 +204,8 @@ import sys
 import tempfile
 
 path = Path(sys.argv[1]).absolute()
-group, name, address, check_only = sys.argv[2:]
+group, name, address, check_only, staged = sys.argv[2:]
+candidate = Path(staged).absolute()
 original = path.read_text()
 content = original
 if check_only == "no":
@@ -184,20 +220,20 @@ if check_only == "no":
     lines.insert(index, f"{name} ansible_host={address}")
     content = "\n".join(lines) + "\n"
 
-# Parse only INI, away from project plugins, local settings and Vault files. Do not
-# echo parser diagnostics, which may contain private inventory lines.
+# Parse only INI in a clean working directory. Suppress diagnostics that
+# might include private variable values or inventory lines.
 ansible = "/opt/ansible-venv/bin/ansible"
 if not Path(ansible).is_file():
     ansible = shutil.which("ansible")
 if not ansible:
     raise SystemExit("Cannot check the inventory. Install the controller's Ansible runtime first.")
 with tempfile.TemporaryDirectory(prefix=".check-", dir=path.parent) as work:
-    candidate = Path(work, "lab.ini")
     candidate.write_text(content)
+    env = {"HOME": work, "PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8",
+           "ANSIBLE_INVENTORY_ENABLED": "ini", "ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED": "True"}
     result = subprocess.run(
         [ansible, "lab", "-i", str(candidate), "--limit", "lab", "--list-hosts"],
-        cwd=work, env={"HOME": work, "PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8",
-                       "ANSIBLE_INVENTORY_ENABLED": "ini", "ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED": "True"},
+        cwd=work, env=env,
         text=True, capture_output=True, timeout=60)
     if result.returncode:
         raise SystemExit(f"Ansible could not read the proposed inventory. Check {path} with "
@@ -205,9 +241,33 @@ with tempfile.TemporaryDirectory(prefix=".check-", dir=path.parent) as work:
     if name not in {line.strip() for line in result.stdout.splitlines()[1:]}:
         raise SystemExit(f"Ping would skip {name}. Check that [{group}] belongs to [lab:children] "
                          f"in {path} and that no host is named lab. Nothing was changed.")
+    # Host variables survive retirement. Resolve only the connection fields locally,
+    # including settings beside the playbook. Never print a raw variable or parser error.
+    plays = path.parents[1] / "playbooks"
+    contexts = [d for d in (plays, *plays.glob("*/")) if
+                (d / "host_vars").is_dir() or (d / "group_vars").is_dir()]
+    if (path.parent / "host_vars").is_dir() or (path.parent / "group_vars").is_dir():
+        contexts.append(plays / "baseline")
+    if any((folder / "host_vars" / (name + suffix)).exists()
+           for folder in (path.parent, *contexts) for suffix in ("", ".yml", ".yaml", ".json")):
+        print(f"{name}: retained host_vars found. Checking the destination. Review account settings before Ping.")
+    for directory in set(contexts):
+        result = subprocess.run(
+            [ansible + "-inventory", "-i", str(candidate), "--playbook-dir", str(directory), "--host", name],
+            cwd=work, env=env,
+            text=True, capture_output=True, timeout=60)
+        if result.returncode:
+            if "vault" in result.stderr.lower() or "decrypt" in result.stderr.lower():
+                print(f"{name}: encrypted variables. Destination unverified. Check the Vault file before Ping.")
+                continue
+            raise SystemExit(f"Cannot check variables for {name}. Inspect host_vars and group_vars. Nothing changed.")
+        settings = json.loads(result.stdout)
+        if (any(str(settings.get(key, address)) != address for key in ("ansible_host", "ansible_ssh_host"))
+                or any(str(settings.get(key, 22)) != "22" for key in ("ansible_port", "ansible_ssh_port"))
+                or settings.get("ansible_connection", "ssh") not in ("ssh", "smart")):
+            raise SystemExit(f"Connection conflict for {name}. Check host_vars and group_vars for a stale "
+                             "address, port or transport. Nothing changed.")
     if check_only == "no":
-        # The temporary folder inherits the installed directory's setgid group.
-        # Replace whole so a simultaneous job cannot read a half-written inventory.
         metadata = path.stat()
         if candidate.stat().st_gid != metadata.st_gid:
             os.chown(candidate, -1, metadata.st_gid)
@@ -216,8 +276,21 @@ with tempfile.TemporaryDirectory(prefix=".check-", dir=path.parent) as work:
             subprocess.run(["chcon", "--reference", path, candidate], check=True)
         if path.is_symlink() or path.read_text() != original:
             raise SystemExit("Inventory changed during the check. Retry with the latest file.")
-        candidate.replace(path)
 PY
+}
+
+check_ping() {
+  # Only the installed controller has a Semaphore service. A custom known-hosts
+  # path is also used for offline inventories without a service account.
+  [[ $known_hosts == /etc/semaphore/known_hosts ]] || return 0
+  if [[ $batch == yes ]]; then
+    echo "Enrollment $2 $1"
+    return 0
+  fi
+  local here
+  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  python3.12 -I "$here/check-inventory.py" --lab-dir "$lab_dir" --expect "$1=$address" ||
+    { echo "Inventory and trust are saved. Correct the Ping selection before running jobs."; exit 3; }
 }
 # A name the VM printed can be left out of the paste and given as an option instead.
 refuse_name() {
@@ -261,7 +334,7 @@ section_of() {
 }
 if [[ -n "$existing" ]]; then
   if [[ "$existing" != "$name ansible_host=$address" ]]; then
-    echo "Inventory already contains $name with other settings ($existing); edit it by hand instead."
+    echo "Inventory already contains $name with other settings; edit it by hand instead."
     echo "If that line is an earlier machine's, retire it first: sudo bash controller/remove-target.sh --name $name"
     exit 1
   fi
@@ -273,6 +346,7 @@ if [[ -n "$existing" ]]; then
   fi
   if [[ $trusted_matches == yes ]]; then
     check_inventory "$name" yes
+    check_ping "$name" existing
     echo "Already present: $name ($address) is in $inventory and its verified key is trusted; nothing changed."
     exit 0
   fi
@@ -297,6 +371,7 @@ if [[ -n "$owner" ]]; then
   if [[ $name_pasted == yes && $trusted_matches == yes && "$owner_line" == "$owner ansible_host=$address 2" &&
         $(section_of "$owner") == "$group" ]]; then
     check_inventory "$owner" yes
+    check_ping "$owner" existing
     echo "Already present as $owner: $address is in $inventory under that name and its verified key is trusted; nothing changed."
     echo "The machine calls itself $name. To list it under that name instead, retire $owner first: sudo bash controller/remove-target.sh --name $owner"
     exit 0
@@ -314,11 +389,9 @@ if [[ -n "$trusted" && $trusted_matches == no ]]; then
 fi
 
 scan=$(mktemp)
-trap 'rm -f "$scan"' EXIT
 ssh-keyscan -T 10 -t ed25519,rsa,ecdsa -- "$address" > "$scan" 2>/dev/null || true
 [[ -s "$scan" ]] || { echo "No SSH host key received from $address."; exit 1; }
 matched=$(mktemp)
-trap 'rm -f "$scan" "$matched"' EXIT
 while read -r line; do
   [[ -n "$line" && "$line" != \#* ]] || continue
   if printf '%s\n' "$line" | ssh-keygen -lf - | grep -qF -- " $fingerprint "; then
@@ -333,8 +406,33 @@ fi
 
 # Check even a rebuilt target before trusting a replacement key.
 check_inventory "$name" "$key_only"
-# Trust the key only now, so a refused inventory edit leaves known_hosts unchanged.
-[[ $trusted_matches == yes ]] || cat "$matched" >> "$known_hosts"
+# Publish trust first. A failed inventory replacement triggers finish above.
+if [[ $trusted_matches != yes ]]; then
+  new_key=$(mktemp "$known_dir/.add-key.XXXXXX")
+  cat -- "$known_hosts" > "$new_key"
+  if [[ -s $new_key && -n $(tail -c 1 -- "$new_key") ]]; then printf '\n' >> "$new_key"; fi
+  cat -- "$matched" >> "$new_key"
+  chown --reference="$known_hosts" -- "$new_key"
+  chmod --reference="$known_hosts" -- "$new_key"
+  if command -v selinuxenabled >/dev/null && selinuxenabled; then
+    chcon --reference="$known_hosts" -- "$new_key"
+  fi
+  ln -- "$known_hosts" "$saved_key"
+  linked=yes
+  mv -fT -- "$new_key" "$known_hosts"
+  new_key=''
+fi
+if [[ $key_only != yes ]]; then
+  [[ ! -L $inventory && $("${writer[@]}" sha256sum -- "$inventory") == "$original_hash" ]] ||
+    { echo "Inventory changed during the check. Retry with the latest file."; exit 1; }
+  "${writer[@]}" mv -fT -- "$candidate" "$inventory"
+  candidate=''
+fi
+if [[ $linked == yes ]]; then
+  linked=no
+  rm -f -- "$saved_key"
+fi
+check_ping "$name" added
 if [[ $key_only == yes ]]; then
   echo "Trusted the verified host key of $name ($address), which $inventory already lists."
 else

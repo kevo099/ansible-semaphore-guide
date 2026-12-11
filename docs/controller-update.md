@@ -26,6 +26,14 @@ installed from `v1.8.0` or later needs only the first two.
 4. If you like, [bring machines you added earlier to the current
    standard](#do-bring-earlier-machines-to-the-current-standard).
 
+## Before enabling scheduled jobs after an update
+
+Review any scheduled Baseline and Patch jobs. Each apply now needs a fresh,
+successful preview with the same runner and selection. Update the callback and
+`ansible.cfg` together. Run the [selection check](inventory-checks.md) on an
+enrolled host and test the preview and apply sequence on a disposable target
+before resuming scheduled changes.
+
 ## Controllers installed from v1.8.0 or earlier
 
 Releases up to `v1.8.0` kept the controller tools in the guide's `scripts/`

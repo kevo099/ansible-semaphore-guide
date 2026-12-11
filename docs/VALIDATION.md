@@ -119,6 +119,34 @@ Patch preview and Health report. The checks used the seeded local repository
 and file inventory. They did not apply patches or exercise a remote Git
 inventory.
 
+### Preview and inventory controls
+
+A second test on December 11, 2026 installed the public release again on
+RHEL 9.8 and updated the seeded local controller.
+The 25 Semaphore tasks included deliberate failures to check the
+[selection and preview controls](inventory-checks.md).
+
+- After a preview on one host, onboarding an Ubuntu 24.04 machine expanded
+  Ping to both. Baseline and Patch each refused the changed selection before
+  the first task. A single-host Ping Limit was detected on a repeat add.
+  A real alias outside the lab failed Ping when it selected zero lab hosts.
+- The helpers rejected retained address and port overrides without changing
+  either file. Repeating mixed enrollment and cycling both OS groups preserved
+  ownership, permissions and SELinux labels.
+- A fresh preview and apply changed the banner and managed time service.
+  Repeating the pair reported zero changes. A further apply without a new
+  preview failed. Both banners and time services were checked independently.
+- A two-host Patch preview and the no-reboot apply completed in serial
+  batches, including the update to RHEL 9.9. Both boot IDs stayed the same.
+  Ping reached both hosts afterwards. Health showed zero failed systemd units
+  and two pending reboots. The test did not start either new kernel.
+
+The offline tests also exercise concurrent changes, interrupted writes, a
+failed second batch, filtered tasks, code changes and a missing callback.
+The live test used Semaphore Community 2.19.12, Ansible Core 2.21.4 and
+PostgreSQL 16. Recheck the callback on runtime upgrades and qualify each
+separate runner, checkout and controller before enabling scheduled changes.
+
 ## Repeat the offline checks
 
 **Where: your development working copy.** These checks parse source and run

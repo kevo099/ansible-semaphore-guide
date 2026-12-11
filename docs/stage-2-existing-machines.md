@@ -145,6 +145,10 @@ Next: give Semaphore the sudo password once, sudo python3.12 controller/lab-sudo
 then run the Ping and Baseline preview templates.
 ```
 
+Check the final summary for each machine. A prepared-only target still needs
+its inventory entry. When the saved Ping template excludes a machine, follow
+[the selection check](inventory-checks.md) before continuing.
+
 The machine is onboarded on its side and in the inventory. Go to
 [Stage 4: give Semaphore the sudo password](stage-4-add-target-first-job.md#do-give-semaphore-the-sudo-password);
 you do not need `add-target.sh` for it.

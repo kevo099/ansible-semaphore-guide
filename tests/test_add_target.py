@@ -115,6 +115,82 @@ class AddTargetTests(unittest.TestCase):
     def state(self):
         return self.inventory.read_text(), self.known_hosts.read_text()
 
+    def test_stale_inventory_and_playbook_destinations_are_refused_without_disclosing_vars(self):
+        for folder, bad in (("inventories", "ansible_host: former.example.test"),
+                            ("playbooks/baseline", "ansible_ssh_port: 2222")):
+            path = self.lab / folder / "host_vars"
+            path.mkdir(parents=True)
+            settings = path / "lab-alma.yml"
+            settings.write_text("ansible_become_password: private-marker\n" + bad + "\n")
+            result = self.add()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Connection conflict", result.stderr)
+            self.assertNotIn("private-marker", result.stderr + result.stdout)
+            self.assertEqual(self.state(), (INVENTORY, ""))
+            settings.write_text("ansible_become_password: private-marker\n")
+        result = self.add()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("private-marker", result.stderr + result.stdout)
+
+    def test_failure_of_either_publish_restores_both_files_and_retry_works(self):
+        target = self.bin / "mv"
+        self.known_hosts.write_text("# retained key file without final newline")
+        self.known_hosts.chmod(0o640)
+        for suffix in ("known_hosts", "lab.ini"):
+            before = self.state()
+            target.write_text("#!/bin/sh\nfor last; do :; done\n"
+                              f'case "$last" in */{suffix}) exit 1 ;; esac\nexec {shutil.which("mv")} "$@"\n')
+            target.chmod(0o755)
+            result = self.add()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.state(), before)
+            self.assertFalse((self.work / ".known_hosts.before-add").exists())
+            self.assertEqual(self.known_hosts.stat().st_mode & 0o777, 0o640)
+            target.unlink()
+        self.assertEqual(self.add().returncode, 0)
+        self.assertEqual(self.add().returncode, 0)
+        self.assertEqual(len(self.known_hosts.read_text().splitlines()), 2)
+        self.assertEqual(self.known_hosts.stat().st_mode & 0o777, 0o640)
+
+    def test_termination_after_publishing_trust_restores_original_files(self):
+        # An interrupt is delivered to this test's own helper after its child has
+        # replaced known_hosts, while the new inventory is still staged.
+        target = self.bin / "mv"
+        real = shutil.which("mv")
+        target.write_text("#!/bin/sh\n"
+                          f'{real} "$@" || exit 1\n'
+                          'case "$*" in *"/.add-key."*) kill -TERM "$PPID" ;; esac\n')
+        target.chmod(0o755)
+        before = self.state()
+        result = self.add()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.state(), before)
+        self.assertFalse((self.work / ".known_hosts.before-add").exists())
+
+    def test_encrypted_host_vars_are_explicitly_unverified(self):
+        from ansible.parsing.vault import VaultLib, VaultSecret
+        secret = VaultSecret(os.urandom(32))
+        protected = VaultLib().encrypt(b"ansible_become_password: private-marker", secret=secret)
+        folder = self.lab / "inventories" / "host_vars"
+        folder.mkdir()
+        (folder / "lab-alma.yml").write_bytes(protected)
+        result = self.add()
+        self.assertIn("Destination unverified", result.stdout)
+        self.assertNotIn("private-marker", result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_interrupted_add_blocks_add_and_remove_until_reviewed(self):
+        marker = self.work / ".known_hosts.before-add"
+        marker.write_text("# retained")
+        before = self.state()
+        for result in (self.add(), subprocess.run(["bash", str(ROOT / "controller/remove-target.sh"),
+                              "--name", "lab-alma", "--lab-dir", str(self.lab), "--known-hosts", str(self.known_hosts)],
+                              env=self.environment(), capture_output=True, text=True, timeout=60)):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Interrupted addition", result.stdout)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(marker.read_text(), "# retained")
+
     def test_a_verified_host_is_added_under_its_group_and_trusted(self):
         result = self.add()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

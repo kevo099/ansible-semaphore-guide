@@ -96,6 +96,11 @@ sudo bash controller/add-target.sh --from-info
 sudo python3.12 controller/lab-sudo.py
 ```
 
+**Before changing a host**, run the matching Baseline or Patch preview. Each apply
+uses one successful preview under the same runner account. See
+[inventory checks and safe changes](docs/inventory-checks.md) for the selection
+check and interrupted-add recovery.
+
 **Adding another machine?** Repeat the target steps, then run the same **Ping**
 template. The installer points it at the controller's inventory file and sets
 **Limit** to `lab`. If a host is missing, [check which hosts Ping selects](docs/stage-4-add-target-first-job.md#check-which-hosts-ping-selects)
@@ -187,6 +192,7 @@ The files you run yourself, one by one:
 | [`onboard/new-vm/cloud-init.yaml`](onboard/new-vm/cloud-init.yaml) | A new VM, at first boot | Prepares the VM before you log in: vendor data on Proxmox or in a NoCloud seed, custom data on Azure. |
 | [`onboard/inventory-info.sh`](onboard/inventory-info.sh) | A prepared machine, read-only | Prints its values for `add-target.sh --from-info` again. |
 | [`controller/add-target.sh`](controller/add-target.sh) | The controller | Adds a host to the lab inventory only when its scanned host key matches the fingerprint you read from its console or from the onboarding output; a repeat changes nothing. With `--from-info` it reads the lines a VM printed as data, never as commands, and checks each value. |
+| [`controller/check-inventory.py`](controller/check-inventory.py) | The controller | Checks the saved Ping template and expected host selection without logging in to targets. |
 | [`controller/lab-sudo.py`](controller/lab-sudo.py) | The controller | Stores the targets' shared sudo password in Semaphore as the key **Target sudo password** and chooses it for the lab inventory; `--replace` changes it. |
 | [`controller/remove-target.sh`](controller/remove-target.sh) | The controller | Retires a target: removes its inventory line and trusted host key, keeping a backup of the inventory. Changes only the controller. |
 | [`controller/expose-semaphore.sh`](controller/expose-semaphore.sh) | The controller | Publishes the UI on the VM's address behind an nginx TLS proxy, or in plain HTTP, or reverts to loopback. |

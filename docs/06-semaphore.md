@@ -232,8 +232,9 @@ run in check mode.
 1. Run **Ubuntu — Ping**. Verify target identity, `changed=0`, and no failures.
 2. Run **Baseline preview**. Read all predicted changes and skipped tasks.
 3. Run **Baseline apply**. Verify the target banner and time service separately.
-4. Repeat **Baseline apply**. Expect no immediate managed-state changes.
-5. Change the banner manually on the disposable target, rerun the template,
+4. Repeat **Baseline preview** and **Baseline apply**. Expect no immediate
+   managed-state changes. Each apply uses [one preview](inventory-checks.md).
+5. Change the banner manually on the disposable target, preview and apply again,
    and verify the specific drift was repaired.
 6. Repeat the same sequence with the Alma target and its own sudo credential.
 

@@ -65,6 +65,8 @@ Then, from the controller:
 
 ```bash
 ansible-playbook playbooks/patching/patch.yml --limit lab-ubuntu \
+  --private-key ~/.ssh/ansible_lab -K --check --diff -e '{"allow_reboot":true}'
+ansible-playbook playbooks/patching/patch.yml --limit lab-ubuntu \
   --private-key ~/.ssh/ansible_lab -K -e '{"allow_reboot":true}'
 ```
 
