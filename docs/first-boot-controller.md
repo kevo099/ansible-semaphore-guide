@@ -40,7 +40,7 @@ cloud-init has had its first boot: follow Stage 1 there.
 copy the file and change the four lines under `content:`, nothing else:
 
 ```text
-release=v1.13.0
+release=v1.14.0
 admin=REPLACE_WITH_ADMIN_LOGIN
 expose=tunnel
 address=

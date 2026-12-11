@@ -126,7 +126,7 @@ Use **Repositories → New Repository** to add **Guide examples**:
 | Field | Value |
 | --- | --- |
 | URL or path | `https://github.com/kevo099/ansible-semaphore-guide.git` |
-| Branch / Tag | `v1.13.0`, which includes the playbook paths in step 6 |
+| Branch / Tag | `v1.14.0`, which includes the playbook paths in step 6 |
 | Access Key | `No repository credential` (or the built-in **None**) |
 
 The release tag gives the job a deliberate version of the examples. A tag

@@ -56,9 +56,10 @@ the Azure page.
   applied only through `stig/apply.yml`.
 - Repeated remediation until no further rule changes. A second pass on RHEL
   9.8 reduced 16 failing rules to 13.
-- Enterprise Linux releases other than 9.8, as controller or target. The EL9
-  installer's 9.4 minimum is where `python3.12` and the `postgresql:16` stream
-  first appear, not a tested release.
+- Fresh installations on Enterprise Linux releases other than 9.8. The
+  December patch tests upgraded existing RHEL and AlmaLinux guests to 9.9.
+  The EL9 installer's 9.4 minimum is where `python3.12` and the
+  `postgresql:16` stream first appear.
 - ansible-core 2.21.4 against subscription-registered RHEL targets beyond
   Ping, Baseline, the health report and patching, which ran in
   [November's shorter-path record](validation/2026-11-shorter-path.md) and
@@ -69,11 +70,10 @@ the Azure page.
   [October's onboarding run](validation/2026-10-onboarding.md), against
   AlmaLinux 9.8, Rocky Linux 9.8 and pay-as-you-go RHEL 9.8.
 - The STIG playbooks' release line, findings file and exceptions file on
-  AlmaLinux and Rocky Linux, from an Ubuntu controller, and on a RHEL target
-  that is not the controller. They ran from a RHEL 9.8 controller against
-  itself and an Ubuntu 24.04 target;
-  [the record](validation/2026-11-stig-content.md#not-established) lists what
-  is open.
+  Rocky Linux, from an Ubuntu controller, or on a separate RHEL target.
+  [November's run](validation/2026-11-stig-content.md#not-established)
+  covered a RHEL controller and an Ubuntu target. The December AlmaLinux
+  audit below did not exercise exceptions or remediation.
 - An AlmaLinux or Rocky Linux controller hardened to the STIG, two machines
   at once on a hardened controller, FIPS on Ubuntu, and the CLI lessons and
   `expose-semaphore.sh` run later on a hardened controller. RHEL 9.8 and
@@ -146,6 +146,29 @@ failed second batch, filtered tasks, code changes and a missing callback.
 The live test used Semaphore Community 2.19.12, Ansible Core 2.21.4 and
 PostgreSQL 16. Recheck the callback on runtime upgrades and qualify each
 separate runner, checkout and controller before enabling scheduled changes.
+
+### Four targets and the new tabs
+
+On December 11, 2026 a fresh AlmaLinux 9.8 controller on Proxmox ran 35
+Semaphore tasks against two Ubuntu 24.04 and two AlmaLinux 9 VMs. Of these,
+31 succeeded and four intentionally stopped before the first task. Three
+used an earlier Baseline preview after adding hosts and one tried to reuse
+a preview.
+
+- The same **Ping** template with Limit `lab` reached one, two and then four
+  targets as `onboard-target.sh` added them. Repeating the batch kept four.
+  After removing one target, Ping reached three. Adding it back twice with
+  `add-target.sh --from-info` restored four without a service restart.
+- Baseline, Users and Webserver reported zero changes on their second run.
+  Patch updated the four guests serially. **Reboot one target** then restarted
+  only the selected Ubuntu guest. Health report still showed three reboots due.
+- After a Semaphore restart, all 24 templates retained their settings.
+  **Checks → Ping** reached all four from the browser. The AlmaLinux audit
+  selected only the two AlmaLinux guests and generated separate reports.
+  Each failed 264 policy checks against the vendor's V2R9 profile.
+- A separate migration test on a RHEL 9.8 controller from `v1.13.0` verified
+  the [tab organizer](task-tabs.md) in the UI. It preserved template IDs,
+  credentials, inventory and task history. A second run made no changes.
 
 ## Repeat the offline checks
 

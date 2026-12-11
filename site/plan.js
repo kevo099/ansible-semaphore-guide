@@ -10,7 +10,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  var RELEASE = 'v1.13.0';
+  var RELEASE = 'v1.14.0';
   var REPOSITORY = 'https://github.com/kevo099/ansible-semaphore-guide';
   var FILE_NAME = 'controller-first-boot.yaml';
   // The controller's size from docs/stage-0-plan.md.
@@ -52,7 +52,7 @@ write_files:
     owner: root:root
     permissions: "0644"
     content: |
-      release=v1.13.0
+      release=v1.14.0
       admin=REPLACE_WITH_ADMIN_LOGIN
       expose=tunnel
       address=
@@ -77,7 +77,7 @@ runcmd:
       value() { sed -n "s/^$1=//p" "$conf" | tr -d '\r' | sed 's/[[:space:]]*$//' | tail -n 1; }
       release=$(value release)
       admin=$(value admin)
-      [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || stop "release= in $conf must be a release tag such as v1.13.0"
+      [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || stop "release= in $conf must be a release tag such as v1.14.0"
       [[ $admin != REPLACE_WITH_ADMIN_LOGIN && $admin =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] ||
         stop "admin= in $conf must be the login of this VM's administrator; it still holds the placeholder or is empty"
       [[ $admin != root ]] || stop "admin= in $conf must be your own administrator account, not root"
