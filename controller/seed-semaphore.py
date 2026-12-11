@@ -172,18 +172,44 @@ VARIABLE_GROUPS = {
 }
 
 
-# Template tabs, which Semaphore calls views, one per feature. Every seeded template
-# belongs to one. An update adds a missing tab after the last existing one and never
-# moves a tab, so a tab a release adds comes last here too: fresh and updated
-# controllers then show the same order.
+# Templates have exactly one view besides All. Put routine checks first and
+# keep the explicit restart separate from both diagnostics and patching.
+PATCH_TAB = ("Patching", ["Patch preview", "Patch, no reboot", "Patch, allow required reboot"])
+STIG_TABS = [(stig_tab(system[0]), [lesson[0] for lesson in stig_lessons(*system)]) for system in STIG_SYSTEMS]
+EXAMPLE_TAB = (EXAMPLES_TAB, ["Users", "Webserver"])
 VIEWS = [
-    (BASELINE_TAB, ["Ping", "Baseline preview", "Baseline apply"]),
-    ("Patching", ["Patch preview", "Patch, no reboot", "Patch, allow required reboot"]),
-] + [(stig_tab(system[0]), [lesson[0] for lesson in stig_lessons(*system)]) for system in STIG_SYSTEMS] + [
-    ("Operations", ["Health report", "Reboot one target"]),
-    (EXAMPLES_TAB, ["Users", "Webserver"]),
+    ("Checks", ["Ping", "Health report"]),
+    (BASELINE_TAB, ["Baseline preview", "Baseline apply"]),
+    PATCH_TAB,
+    ("Reboot", ["Reboot one target"]),
+    *STIG_TABS,
+    EXAMPLE_TAB,
 ]
-VIEW_OF = {name: title for title, names in VIEWS for name in names}
+# A normal controller update preserves the previous layout. Changing the menus
+# on an existing project is a separate, reviewable action in organize-tabs.py.
+PREVIOUS_VIEWS = [
+    (BASELINE_TAB, ["Ping", "Baseline preview", "Baseline apply"]),
+    PATCH_TAB,
+    *STIG_TABS,
+    ("Operations", ["Health report", "Reboot one target"]),
+    EXAMPLE_TAB,
+]
+
+
+def assignments(views):
+    return {name: title for title, names in views for name in names}
+
+
+VIEW_OF = assignments(VIEWS)
+
+
+def update_views(views):
+    titles = {view["title"] for view in views}
+    if titles & {"Baseline", "Lessons", "Operations"} and not titles & {"Checks", "Reboot"}:
+        return PREVIOUS_VIEWS
+    return VIEWS
+
+
 # The tab that releases before v1.12.0 put these templates on. An update moves one that
 # is still there to its tab of today, and leaves one you moved elsewhere where it is.
 FORMER_TAB_OF = {"Users": BASELINE_TAB, "Webserver": BASELINE_TAB}
@@ -219,7 +245,7 @@ def lab_dir_path(value):
     return str(path)
 
 
-def template_payload(project_id, ids, lesson, vaults=()):
+def template_payload(project_id, ids, lesson, vaults=(), view_of=VIEW_OF):
     name, playbook, extra_args, group, prompt, options = lesson
     one_target = options.get("allow_override_limit", False)
     limit = ", ".join(options.get("limit", []))
@@ -242,7 +268,7 @@ def template_payload(project_id, ids, lesson, vaults=()):
         "suppress_success_alerts": False,
         "survey_vars": prompt,
         # Without a tab, Semaphore lists the template only under All.
-        "view_id": ids.get("views", {}).get(VIEW_OF.get(name)),
+        "view_id": ids.get("views", {}).get(view_of.get(name)),
         "vaults": [dict(vault) for vault in vaults],
     }
 
@@ -326,7 +352,9 @@ def update_plan(existing, repository_id, inventory_id):
                   "to": (view.get("position") or 0) + 1}
                  for view in existing["views"]
                  if view.get("type") != "all" and (view.get("position") or 0) >= min(all_tab)] if tied else []
-    seeded = lab_templates(existing["templates"], VIEW_OF, repository_id, inventory_id)
+    layout = update_views(existing["views"])
+    view_of = assignments(layout)
+    seeded = lab_templates(existing["templates"], view_of, repository_id, inventory_id)
     seeded_names = [t["name"] for t in seeded]
     duplicated = sorted({name for name in seeded_names if seeded_names.count(name) > 1})
     missing_templates = [lesson[0] for lesson in LESSONS if lesson[0] not in seeded_names]
@@ -337,15 +365,15 @@ def update_plan(existing, repository_id, inventory_id):
     # a template on Baseline is there because you put it there.
     earlier_title = {view.get("id") for view in existing["views"]
                      if view["title"] in FORMER_NAMES.get(title_of[view.get("id")], ())}
-    moves = [{"id": t["id"], "name": t["name"], "view_id": t["view_id"], "to": VIEW_OF[t["name"]]} for t in seeded
+    moves = [{"id": t["id"], "name": t["name"], "view_id": t["view_id"], "to": view_of[t["name"]]} for t in seeded
              if t.get("view_id") and t["name"] not in duplicated and t["name"] in FORMER_TAB_OF
-             and title_of.get(t["view_id"]) == FORMER_TAB_OF[t["name"]] != VIEW_OF[t["name"]]
+             and title_of.get(t["view_id"]) == FORMER_TAB_OF[t["name"]] != view_of[t["name"]]
              and (t["view_id"] in earlier_title or existing.get("unfinished"))]
-    needed_views = ({VIEW_OF[name] for name in missing_templates} | {VIEW_OF[t["name"]] for t in tabs}
+    needed_views = ({view_of[name] for name in missing_templates} | {view_of[t["name"]] for t in tabs}
                     | {move["to"] for move in moves})
     earlier = [t for t in existing["templates"]
                if t.get("repository_id") == repository_id and t.get("playbook") in MOVED_PLAYBOOKS]
-    guide_names = set(VIEW_OF) | set(REPLACED_TEMPLATES)
+    guide_names = set(view_of) | set(REPLACED_TEMPLATES)
     repoint = [t for t in earlier if t["name"] in guide_names and t.get("inventory_id") == inventory_id]
     needed_envs = {lesson[3] for lesson in LESSONS if lesson[0] in missing_templates}
     ambiguous = sorted(set([f"variable group {name!r}" for name in needed_envs if env_names.count(name) > 1]
@@ -357,7 +385,7 @@ def update_plan(existing, repository_id, inventory_id):
     others = [t for t in existing["templates"] if t not in replaced]
     return {
         "environments": [name for name in VARIABLE_GROUPS if name not in env_names],
-        "views": [title for title, _names in VIEWS if title not in view_titles],
+        "views": [title for title, _names in layout if title not in view_titles],
         "templates": missing_templates,
         "tabs": sorted(tabs, key=lambda t: (t["name"], t["id"])),
         "duplicates": duplicated,
@@ -518,7 +546,7 @@ def first_free_position(views):
 
 
 # The settings an update must never lose when it puts a template on a tab.
-KEPT_FIELDS = ("name", "app", "playbook", "inventory_id", "repository_id", "environment_ids",
+KEPT_FIELDS = ("name", "app", "view_id", "playbook", "inventory_id", "repository_id", "environment_ids",
                "arguments", "task_params", "survey_vars", "vaults", "description", "type",
                "allow_override_args_in_task", "suppress_success_alerts")
 
@@ -1078,6 +1106,7 @@ def apply_update(client, found, plan, backup_dir, say=print):
     if note:
         say(note)
     environments, views = found["environments"], found["views"]
+    view_of = assignments(update_views(views))
     renamed = apply_renames(client, found, plan, backup_dir, say)
     for item in plan.get("positions") or []:
         path = f"{base}/views/{item['id']}"
@@ -1110,14 +1139,14 @@ def apply_update(client, found, plan, backup_dir, say=print):
         position += 1
     for lesson in LESSONS:
         if lesson[0] in plan["templates"]:
-            client.call("POST", f"{base}/templates", template_payload(project_id, ids, lesson, vaults))
+            client.call("POST", f"{base}/templates", template_payload(project_id, ids, lesson, vaults, view_of))
     for tab in plan["tabs"]:
         path = f"{base}/templates/{tab['id']}"
         before = client.call("GET", path)
         if before.get("view_id"):
             say(f"Kept the tab you gave {tab['name']!r} meanwhile")
             continue
-        save_verified(client, path, before, dict(before, view_id=ids["views"][VIEW_OF[tab["name"]]]), backup_dir)
+        save_verified(client, path, before, dict(before, view_id=ids["views"][view_of[tab["name"]]]), backup_dir)
     for move in plan.get("moves") or []:
         path = f"{base}/templates/{move['id']}"
         before = client.call("GET", path)

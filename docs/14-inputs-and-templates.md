@@ -30,8 +30,8 @@ The guide ships a harmless playbook for this chapter,
 [`examples/semaphore/input-demo.yml`](../examples/semaphore/input-demo.yml).
 It asserts that its inputs have allowed values, then prints them as markers;
 it changes nothing on the target. Point the template at a repository that
-contains it: this guide's repository at tag `v1.3.0` or later, as chapter 6
-does for the lessons at `v1.2.0`, or your own copy. On the seeded Enterprise
+contains it. Use the same reviewed revision as in chapter 6. The example
+is available from `v1.3.0` onward. On the seeded Enterprise
 Linux controller, copy it into the lab folder as its owner:
 
 ```bash

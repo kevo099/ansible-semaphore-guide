@@ -6,8 +6,16 @@
   serial: 1
   any_errors_fatal: true
   vars:
+    lab_review_operation: patch
     allow_reboot: false
   pre_tasks:
+    - name: Require the controller to check the full preview selection
+      ansible.builtin.assert:
+        that: lab_review_checked | default(false) | bool
+        fail_msg: Run from the guide root with its ansible.cfg and lab_selection callback.
+        quiet: true
+      tags: always
+
     - name: Check scope and supported operating system
       ansible.builtin.import_tasks: ../tasks/preflight.yml
       tags: always

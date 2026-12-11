@@ -6,6 +6,7 @@ from pathlib import Path
 import select
 import shutil
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -73,7 +74,7 @@ class AddTargetTests(unittest.TestCase):
     def environment(self, served=None):
         scan = self.work / "scan.pub"
         scan.write_text((served or self.key)["line"])
-        return dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", SCAN_KEY=str(scan), CALLS=str(self.calls))
+        return dict(os.environ, PATH=f"{self.bin}:{Path(sys.executable).parent}:{os.environ['PATH']}", SCAN_KEY=str(scan), CALLS=str(self.calls))
 
     def add(self, name="lab-alma", address=f"{TEST_NET}.12", group="enterprise_linux", fingerprint=None, served=None):
         return subprocess.run(
@@ -113,6 +114,82 @@ class AddTargetTests(unittest.TestCase):
 
     def state(self):
         return self.inventory.read_text(), self.known_hosts.read_text()
+
+    def test_stale_inventory_and_playbook_destinations_are_refused_without_disclosing_vars(self):
+        for folder, bad in (("inventories", "ansible_host: former.example.test"),
+                            ("playbooks/baseline", "ansible_ssh_port: 2222")):
+            path = self.lab / folder / "host_vars"
+            path.mkdir(parents=True)
+            settings = path / "lab-alma.yml"
+            settings.write_text("ansible_become_password: private-marker\n" + bad + "\n")
+            result = self.add()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Connection conflict", result.stderr)
+            self.assertNotIn("private-marker", result.stderr + result.stdout)
+            self.assertEqual(self.state(), (INVENTORY, ""))
+            settings.write_text("ansible_become_password: private-marker\n")
+        result = self.add()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("private-marker", result.stderr + result.stdout)
+
+    def test_failure_of_either_publish_restores_both_files_and_retry_works(self):
+        target = self.bin / "mv"
+        self.known_hosts.write_text("# retained key file without final newline")
+        self.known_hosts.chmod(0o640)
+        for suffix in ("known_hosts", "lab.ini"):
+            before = self.state()
+            target.write_text("#!/bin/sh\nfor last; do :; done\n"
+                              f'case "$last" in */{suffix}) exit 1 ;; esac\nexec {shutil.which("mv")} "$@"\n')
+            target.chmod(0o755)
+            result = self.add()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.state(), before)
+            self.assertFalse((self.work / ".known_hosts.before-add").exists())
+            self.assertEqual(self.known_hosts.stat().st_mode & 0o777, 0o640)
+            target.unlink()
+        self.assertEqual(self.add().returncode, 0)
+        self.assertEqual(self.add().returncode, 0)
+        self.assertEqual(len(self.known_hosts.read_text().splitlines()), 2)
+        self.assertEqual(self.known_hosts.stat().st_mode & 0o777, 0o640)
+
+    def test_termination_after_publishing_trust_restores_original_files(self):
+        # An interrupt is delivered to this test's own helper after its child has
+        # replaced known_hosts, while the new inventory is still staged.
+        target = self.bin / "mv"
+        real = shutil.which("mv")
+        target.write_text("#!/bin/sh\n"
+                          f'{real} "$@" || exit 1\n'
+                          'case "$*" in *"/.add-key."*) kill -TERM "$PPID" ;; esac\n')
+        target.chmod(0o755)
+        before = self.state()
+        result = self.add()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.state(), before)
+        self.assertFalse((self.work / ".known_hosts.before-add").exists())
+
+    def test_encrypted_host_vars_are_explicitly_unverified(self):
+        from ansible.parsing.vault import VaultLib, VaultSecret
+        secret = VaultSecret(os.urandom(32))
+        protected = VaultLib().encrypt(b"ansible_become_password: private-marker", secret=secret)
+        folder = self.lab / "inventories" / "host_vars"
+        folder.mkdir()
+        (folder / "lab-alma.yml").write_bytes(protected)
+        result = self.add()
+        self.assertIn("Destination unverified", result.stdout)
+        self.assertNotIn("private-marker", result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_interrupted_add_blocks_add_and_remove_until_reviewed(self):
+        marker = self.work / ".known_hosts.before-add"
+        marker.write_text("# retained")
+        before = self.state()
+        for result in (self.add(), subprocess.run(["bash", str(ROOT / "controller/remove-target.sh"),
+                              "--name", "lab-alma", "--lab-dir", str(self.lab), "--known-hosts", str(self.known_hosts)],
+                              env=self.environment(), capture_output=True, text=True, timeout=60)):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Interrupted addition", result.stdout)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(marker.read_text(), "# retained")
 
     def test_a_verified_host_is_added_under_its_group_and_trusted(self):
         result = self.add()
@@ -252,6 +329,84 @@ class AddTargetTests(unittest.TestCase):
         result = self.add(name="lab-ubuntu", group="ubuntu")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.known_hosts.read_text(), "")
+
+    def test_later_additions_reach_the_same_ping_play_without_widening_a_host_limit(self):
+        playbook = ROOT / "playbooks" / "baseline" / "ping.yml"
+
+        def selected(limit):
+            result = subprocess.run(
+                [str(Path(sys.executable).with_name("ansible-playbook")), "-i", str(self.inventory),
+                 str(playbook), "--limit", limit, "--list-hosts"], cwd=ROOT, capture_output=True,
+                text=True, timeout=60, check=True)
+            return {line.strip() for line in result.stdout.splitlines() if line.strip().startswith("lab-")}
+
+        self.inventory.chmod(0o640)
+        before = self.inventory.stat()
+        self.assertEqual(self.add().returncode, 0)
+        self.assertEqual(selected("lab"), {"lab-alma"})
+        for suffix, group in (("13", "ubuntu"), ("14", "enterprise_linux")):
+            result = self.paste(self.info(name="lab-" + suffix, address=f"{TEST_NET}.{suffix}", group=group))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(selected("lab"), {"lab-alma", "lab-13", "lab-14"})
+        self.assertEqual(selected("lab-alma"), {"lab-alma"})
+        after = self.inventory.stat()
+        self.assertEqual((after.st_uid, after.st_gid, after.st_mode), (before.st_uid, before.st_gid, before.st_mode))
+
+    def test_disconnected_group_blocks_new_hosts_reruns_aliases_and_rebuilt_keys(self):
+        self.assertEqual(self.add().returncode, 0)
+        self.inventory.write_text(self.inventory.read_text().replace("ubuntu\nenterprise_linux\n", "ubuntu\n"))
+        for case, attempt in (
+                ("new", lambda: self.add(name="new", address=f"{TEST_NET}.13")),
+                ("rerun", self.add),
+                ("alias", lambda: self.paste(self.info(name="alias"))),
+                ("missing key", self.add)):
+            with self.subTest(case=case):
+                if case == "missing key":
+                    self.known_hosts.write_text("")
+                before = self.state()
+                result = attempt()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("[lab:children]", result.stderr)
+                self.assertEqual(self.state(), before)
+
+    def test_nested_groups_work_but_partial_parses_and_a_host_named_lab_do_not(self):
+        nested = INVENTORY.replace("[lab:children]", "[lab:children]\nservers\n[servers:children]")
+        self.inventory.write_text(nested)
+        result = self.add()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for tail in ("[other:children]\nmissing_group", "[other]\nlab"):
+            with self.subTest(tail=tail):
+                self.inventory.write_text(nested + "\n" + tail + "\n")
+                before = self.state()
+                result = self.add()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("missing_group", result.stdout + result.stderr)
+                self.assertEqual(self.state(), before)
+
+    def test_a_failed_selinux_label_copy_preserves_the_previous_inventory_and_trust(self):
+        for command, contents in (("selinuxenabled", "exit 0"), ("chcon", 'echo "$1" >> "$CALLS"; exit 1')):
+            program = self.bin / command
+            program.write_text("#!/bin/sh\n" + contents + "\n")
+            program.chmod(0o755)
+        before = self.state()
+        result = self.add()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--reference", self.calls.read_text())
+        self.assertEqual(self.state(), before)
+        self.assertEqual(list(self.inventory.parent.iterdir()), [self.inventory])
+
+    def test_link_in_place_of_inventory_or_known_hosts_is_refused(self):
+        for path in (self.inventory, self.known_hosts):
+            with self.subTest(path=path.name):
+                actual = path.with_suffix(".original")
+                path.rename(actual)
+                path.symlink_to(actual)
+                before = self.state()
+                result = self.add()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("symbolic link", result.stdout)
+                self.assertEqual(self.state(), before)
+                actual.replace(path)
 
     def test_a_rebuilt_vm_keeps_its_line_and_gets_its_new_key_trusted(self):
         # A rebuilt VM keeps its name and address and has a new host key.

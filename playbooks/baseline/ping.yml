@@ -2,8 +2,17 @@
 - name: Prove SSH, Python, and target identity
   hosts: lab
   gather_facts: false
-  any_errors_fatal: true
+  # Finish this read-only diagnostic on every reachable host. Failures still fail the job.
   pre_tasks:
+    - name: Show how many inventory hosts this run selected before connecting
+      ansible.builtin.debug:
+        msg: >-
+          Ping selected {{ ansible_play_hosts_all | length }} of {{ groups['lab'] | length }}
+          lab hosts. {{ groups['all'] | difference(groups['lab']) | length }} outside lab.
+          Check the template Limit and [lab:children] if a host is missing.
+      when: inventory_hostname == ansible_play_hosts_all[0]
+      tags: always
+
     - name: Check scope and supported operating system
       ansible.builtin.import_tasks: ../tasks/preflight.yml
       tags: always

@@ -1379,19 +1379,43 @@ class ReportedFactsTests(unittest.TestCase):
         (self.work / "host_vars" / "lab-alma.yml").write_text("ansible_host: alma.example.test\n")
         (self.work / "collections").mkdir()
 
-    def ping(self, playbook=None, **facts):
+    def ping(self, playbook=None, limit="lab-ubuntu", **facts):
         (self.work / "facts.json").write_text(json.dumps(dict(self.UBUNTU, **facts)))
         environment = dict(os.environ, ANSIBLE_CONFIG=str(ROOT / "ansible.cfg"),
                            ANSIBLE_COLLECTIONS_PATH=str(self.work / "collections"),
                            ANSIBLE_COLLECTIONS_SCAN_SYS_PATH="False")
         return subprocess.run(["ansible-playbook", "-i", str(self.work / "inventory.ini"),
-                               str(playbook or ROOT / "playbooks" / "baseline" / "ping.yml"), "--limit", "lab-ubuntu"],
+                               str(playbook or ROOT / "playbooks" / "baseline" / "ping.yml"), "--limit", limit],
                               capture_output=True, text=True, timeout=180, cwd=self.work, env=environment)
 
     def test_a_target_that_reports_its_system_passes(self):
         result = self.ping()
         self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-2000:])
         self.assertIn("lab-ubuntu (ubuntu.example.test) runs Ubuntu 24.04.", result.stdout)
+
+    def test_ping_keeps_reporting_when_one_of_the_selected_hosts_fails(self):
+        inventory = self.work / "inventory.ini"
+        inventory.write_text("[ubuntu]\nbroken ansible_connection=local ansible_python_interpreter=/bin/false\n"
+                             + inventory.read_text() + "\n[other]\noutside ansible_connection=local\n")
+        result = self.ping(limit="lab")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Ping selected 2 of 2 lab hosts. 1 outside lab.", result.stdout)
+        self.assertIn("lab-ubuntu (ubuntu.example.test) runs Ubuntu 24.04.", result.stdout)
+        self.assertRegex(result.stdout, r"broken +: .*failed=1")
+        self.assertNotIn("[outside]", result.stdout)
+        limited = self.ping()
+        self.assertEqual(limited.returncode, 0, limited.stdout + limited.stderr)
+        self.assertIn("Ping selected 1 of 2 lab hosts", limited.stdout)
+        self.assertIn("Check the template Limit", limited.stdout)
+        self.assertNotIn("[broken]", limited.stdout)
+
+    def test_a_bad_inventory_tail_cannot_run_a_partial_play(self):
+        inventory = self.work / "inventory.ini"
+        inventory.write_text(inventory.read_text() + "\n[other:children]\nmissing_group\n")
+        result = self.ping(limit="lab")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failed to parse inventory", result.stderr.lower())
+        self.assertNotIn("PLAY [", result.stdout)
 
     def test_the_shared_checks_find_their_files_from_a_playbook_in_any_folder(self):
         # The thin file at the earlier path, and playbooks of a reader's own: directly in playbooks/, as

@@ -27,8 +27,8 @@ sudo python3.12 controller/lab-sudo.py
 Type the shared sudo password when the first command asks, and compare the
 host key with the machine's console before you answer SSH's question. The
 second command is needed once for the lab: skip it when Semaphore already holds
-that password. Then, in Semaphore, run **Ping** and **Baseline preview** on the
-**Baseline** tab, and **Health report** on the **Operations** tab.
+that password. Then, in Semaphore, run **Checks → Ping**, **Baseline → Baseline
+preview** and **Checks → Health report**. [Find the tabs on an older controller](task-tabs.md).
 [Stage 2](stage-2-existing-machines.md#do-onboard-it-in-one-command-from-the-controller)
 explains every prompt. The command makes the controller's service key the
 account's only login; to log in as `svc_ansible` with your own key too, for
@@ -171,7 +171,7 @@ are in [Stage 4](stage-4-add-target-first-job.md#do-give-semaphore-the-sudo-pass
 **When:** at the start of a session, before patching, after a reboot, or
 whenever a target seems slow or full.
 
-**Do:** in Semaphore, on the **Operations** tab, run **Health report**. It
+**Do:** in Semaphore, on the **Checks** tab, run **Health report**. It
 runs on every host in `lab`, uses no sudo, changes nothing (its recap always
 shows `changed=0`), and needs no sudo password in Semaphore.
 
@@ -208,7 +208,7 @@ pending reboot, [reboot one target](#reboot-one-target-safely), or
 **When:** a target must restart, for example after the Health report says
 `reboot pending`, and nobody depends on it for the next minutes.
 
-**Do:** in Semaphore, on the **Operations** tab, run **Reboot one target**.
+**Do:** in Semaphore, on the **Reboot** tab, run **Reboot one target**.
 In the Run dialog, type exactly one inventory host in **Limit**, such as
 `lab-alma`, and choose `REBOOT NOW - restart this one target`. Turn on **Dry
 Run** first for a preview: it reads the target, reports its boot ID, uptime

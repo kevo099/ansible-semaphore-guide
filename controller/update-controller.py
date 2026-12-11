@@ -59,7 +59,8 @@ def is_guide_path(relative):
 
 def guide_files(repo=REPO):
     """The files the installers copy into the lab folder, relative to it."""
-    files = [str(p.relative_to(repo)) for p in (repo / "playbooks").rglob("*") if p.is_file()]
+    files = [str(p.relative_to(repo)) for p in (repo / "playbooks").rglob("*")
+             if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".pyo")]
     return sorted(files + ["ansible.cfg", "scripts/summarize_xccdf.py"])
 
 

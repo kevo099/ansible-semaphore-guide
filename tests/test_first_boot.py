@@ -105,7 +105,7 @@ class Relocated(unittest.TestCase):
             (self.bin / name).chmod(0o755)
         self.write_conf()
 
-    def write_conf(self, release="v1.13.0", admin="ada", expose="tunnel", address="", newline="\n"):
+    def write_conf(self, release="v1.14.0", admin="ada", expose="tunnel", address="", newline="\n"):
         lines = [f"release={release}", f"admin={admin}", f"expose={expose}", f"address={address}"]
         self.conf.write_text(newline.join(lines) + newline)
 
@@ -131,7 +131,7 @@ class UserDataTests(unittest.TestCase):
         self.assertEqual(self.data["packages"], ["git"])
         [conf] = self.data["write_files"]
         self.assertEqual((conf["path"], conf["owner"], conf["permissions"]), (CONF, "root:root", "0644"))
-        self.assertEqual(conf["content"], "release=v1.13.0\nadmin=REPLACE_WITH_ADMIN_LOGIN\nexpose=tunnel\naddress=\n")
+        self.assertEqual(conf["content"], "release=v1.14.0\nadmin=REPLACE_WITH_ADMIN_LOGIN\nexpose=tunnel\naddress=\n")
         self.assertEqual(len(self.data["runcmd"]), 1)
 
     def test_it_fits_the_smallest_user_data_limit_of_the_common_platforms(self):
@@ -173,7 +173,7 @@ class BootstrapTests(Relocated):
         guide = self.home / "ansible-semaphore-guide"
         [call] = self.recorded("runuser")
         self.assertEqual(call[1:-1], ["-u", "ada", "--", "env", f"HOME={self.home}", "git", "clone", "--quiet",
-                                      "--branch", "v1.13.0", ORIGIN, str(guide)])
+                                      "--branch", "v1.14.0", ORIGIN, str(guide)])
         self.assertEqual(stat.S_IMODE(self.log.stat().st_mode), 0o600)
 
     def test_a_folder_that_is_already_there_is_not_fetched_again(self):
@@ -185,7 +185,7 @@ class BootstrapTests(Relocated):
         self.write_conf(newline=" \r\n")
         result = self.run_bootstrap()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.recorded("runuser")[0][10], "v1.13.0")
+        self.assertEqual(self.recorded("runuser")[0][10], "v1.14.0")
 
     def test_the_placeholder_stops_it_before_anything_is_fetched(self):
         self.write_conf(admin="REPLACE_WITH_ADMIN_LOGIN")
@@ -209,7 +209,7 @@ class BootstrapTests(Relocated):
         self.assertEqual(self.recorded("runuser"), [])
 
     def test_a_release_name_that_could_be_an_option_is_refused(self):
-        for release in ("", "--upload-pack=x", "v1.13.0 extra", "v1;id"):
+        for release in ("", "--upload-pack=x", "v1.14.0 extra", "v1;id"):
             with self.subTest(release=release):
                 self.write_conf(release=release)
                 self.assertStopped(self.run_bootstrap(), "release= in")
@@ -227,7 +227,7 @@ class BootstrapTests(Relocated):
 
     def test_a_fetch_that_fails_is_reported_with_its_reason_in_the_log(self):
         result = self.run_bootstrap(MOCK_CLONE="fail")
-        self.assertStopped(result, f"could not fetch release v1.13.0 from {ORIGIN}")
+        self.assertStopped(result, f"could not fetch release v1.14.0 from {ORIGIN}")
         self.assertIn("fatal: unable to access the repository", self.log.read_text())
 
     def test_a_release_before_this_script_existed_is_named(self):

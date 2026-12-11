@@ -51,6 +51,20 @@ inventory="$lab_dir/inventories/lab.ini"
 # checked and replaced as one step.
 { exec 9<"$lab_dir/inventories"; } 2>/dev/null || { echo 'Missing inventory or known-hosts file.'; exit 1; }
 flock -w 120 9 || { echo "Another add-target.sh or remove-target.sh run is changing $lab_dir; run this again when it has finished."; exit 1; }
+# A hard link to the previous trust file survives even an interrupted process.
+known_dir=$(dirname -- "$known_hosts")
+# Two lab directories can share the service's trust file. Lock its parent too,
+# since the trust file itself is replaced on a successful edit.
+if [[ ! $known_dir -ef $lab_dir/inventories ]]; then
+  { exec 8<"$known_dir"; } 2>/dev/null || { echo 'Missing inventory or known-hosts file.'; exit 1; }
+  flock -w 120 8 || { echo "Another edit is using $known_hosts. Retry when it finishes."; exit 1; }
+fi
+saved_key="$known_dir/.$(basename -- "$known_hosts").before-add"
+if [[ -e $saved_key || -L $saved_key ]]; then
+  echo "Interrupted addition. Compare $known_hosts with $saved_key and the inventory before retrying."
+  echo "After checking both files, move the saved copy aside or restore it if the addition did not finish."
+  exit 1
+fi
 [[ -f "$inventory" && -f "$known_hosts" ]] || { echo 'Missing inventory or known-hosts file.'; exit 1; }
 # A replacement would turn a link into a file and leave its target as it was.
 for file in "$inventory" "$known_hosts"; do
@@ -134,7 +148,6 @@ if [[ $keep_key == no && -z $sharer ]]; then
            awk '/^# Host .* found: line [0-9]/ {for (i = 1; i < NF; i++) if ($i == "line") {print $(i + 1); break}}')
 fi
 
-known_dir=$(dirname -- "$known_hosts")
 backup="$inventory.before-remove-$name.$(date +%Y%m%dT%H%M%S).bak"
 saved_known_hosts="$known_dir/.$(basename -- "$known_hosts").remove-target.$$"
 new_inventory='' new_known_hosts='' state=planned
@@ -221,7 +234,7 @@ if ! in_lab mv -f -- "$new_inventory" "$inventory"; then
   if [[ $state == copied ]]; then echo "Could not replace $inventory; nothing changed."; else echo "Could not replace $inventory."; fi
   exit 1
 fi
-new_inventory='' state=done
+new_inventory='' state='done'
 rm -f -- "$saved_known_hosts"
 
 echo "Removed $name ansible_host=$address from $inventory; the inventory as it was is in $backup."

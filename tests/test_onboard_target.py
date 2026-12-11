@@ -75,9 +75,14 @@ if [ "$1" = cat ]; then
   cat "$FAKE_LOG/service-key.pub"
   exit 0
 fi
+if [ "$1" = python3.12 ]; then
+  printf '%s\n' "$*" >> "$FAKE_LOG/check"
+  exit "${FAKE_SELECTION_STATUS:-0}"
+fi
 printf '%s\n' "$*" >> "$FAKE_LOG/sudo"
 cat >> "$FAKE_LOG/add-target-input"
 printf -- '---\n' >> "$FAKE_LOG/add-target-input"
+echo "Enrollment added lab-alma"
 echo "Added by the simulated add-target.sh"
 exit "${FAKE_ADD_STATUS:-0}"
 '''
@@ -247,6 +252,15 @@ class OnboardTargetTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertNotIn("HostKeyAlgorithms", self.logged("ssh"))
         self.assertNotIn("has not connected", output)
+
+    def test_one_check_per_batch_and_selection_errors_are_reported_after_save(self):
+        status, output = self.run_wrapper(f"labadmin@{FIRST}", f"ops@{SECOND}", "--keep-password",
+                                          FAKE_SELECTION_STATUS="1")
+        self.assertEqual(status, 1, output)
+        self.assertIn("Inventory and trust saved", output)
+        self.assertEqual(len(self.logged("check").splitlines()), 1)
+        for address in (FIRST, SECOND):
+            self.assertIn(f"--expect lab-alma={address}", self.logged("check"))
 
     def test_name_replaces_the_machines_own_name(self):
         status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password", "--name", "lab-rocky",

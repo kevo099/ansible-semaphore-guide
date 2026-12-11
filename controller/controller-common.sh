@@ -207,7 +207,7 @@ MESSAGE
 }
 
 controller_check_sources() {
-  for path in controller_config.py create-database.py create-admin.py check-controller.py seed-semaphore.py add-target.sh expose-semaphore.sh; do
+  for path in controller_config.py create-database.py create-admin.py check-controller.py check-inventory.py seed-semaphore.py add-target.sh expose-semaphore.sh; do
     [[ -f "$script_dir/$path" ]] || { echo "Missing helper: $path"; exit 1; }
   done
   # The lab folder gets its own copy of this one, at the same path the playbooks call.

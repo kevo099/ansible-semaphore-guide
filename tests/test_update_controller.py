@@ -34,7 +34,8 @@ updater = load("update-controller")
 LabFolder = updater.LabFolder
 LAB = "/opt/ansible-lab"
 # The Operations tab and its templates came after 1.9.0; NEW_TEMPLATES is what 1.6.x and earlier lack.
-OPERATIONS_TEMPLATES = dict(seed.VIEWS)["Operations"]
+PREVIOUS_TAB = seed.assignments(seed.PREVIOUS_VIEWS)
+OPERATIONS_TEMPLATES = dict(seed.PREVIOUS_VIEWS)["Operations"]
 LESSON_TEMPLATES = [lesson[0] for lesson in seed.LESSONS
                     if "STIG" not in lesson[0] and lesson[0] not in OPERATIONS_TEMPLATES]
 STIG_TEMPLATES = [lesson[0] for lesson in seed.LESSONS if "STIG" in lesson[0]]
@@ -262,13 +263,13 @@ def tabbed_project(git_url=LAB):
 
 def release_1_9_project():
     """A project as 1.7.0 to 1.9.0 seeded it: every template but Operations, each on its tab."""
-    views = [title for title, _names in seed.VIEWS if title != "Operations"]
+    views = [title for title, _names in seed.PREVIOUS_VIEWS if title != "Operations"]
     fake = FakeSemaphore(templates=[name for name in seed.VIEW_OF if name not in OPERATIONS_TEMPLATES],
                          environments=tuple(seed.VARIABLE_GROUPS),
                          views=tuple((title, index) for index, title in enumerate(views, start=1)))
     ids = {view["title"]: view["id"] for view in fake.views}
     for template in fake.templates.values():
-        template["view_id"] = ids[seed.VIEW_OF[template["name"]]]
+        template["view_id"] = ids[PREVIOUS_TAB[template["name"]]]
     return fake
 
 
@@ -428,7 +429,7 @@ class SemaphoreUpdateTests(unittest.TestCase):
     def test_a_tabbed_project_gains_the_system_tabs_and_keeps_what_they_replace(self):
         fake = tabbed_project()
         plan, backup = self.update(fake)
-        self.assertEqual(plan["views"], [title for title, _members in seed.VIEWS[2:] if title != "Examples"])
+        self.assertEqual(plan["views"], [title for title, _members in seed.PREVIOUS_VIEWS[2:] if title != "Examples"])
         self.assertEqual(plan["templates"], NEW_TEMPLATES)
         self.assertEqual((plan["tabs"], plan["in_use"]), ([], []))
         self.assertIsNone(backup)
@@ -456,7 +457,7 @@ class SemaphoreUpdateTests(unittest.TestCase):
         # Templates go first, so the tab and the variable group are unused when they go.
         self.assertTrue(all("/templates/" in path for path in deleted[:4]))
         self.assertEqual(sorted(t["name"] for t in fake.templates.values()), sorted(seed.VIEW_OF))
-        self.assertEqual(sorted(v["title"] for v in fake.views), sorted(["All"] + [title for title, _members in seed.VIEWS]))
+        self.assertEqual(sorted(v["title"] for v in fake.views), sorted(["All"] + [title for title, _members in seed.PREVIOUS_VIEWS]))
         self.assertEqual(sorted(e["name"] for e in fake.environments), sorted(seed.VARIABLE_GROUPS))
         saved = json.loads(removal_backup.read_text())
         self.assertTrue(set(OLD_TEMPLATES + [seed.REPLACED_TEMPLATES[3]]) <= {t["name"] for t in saved["templates"]})
@@ -593,7 +594,7 @@ class SemaphoreUpdateTests(unittest.TestCase):
             self.assertEqual(fake.templates[int(number)]["view_id"], template["view_id"])
         # The tab goes after the last one this project had.
         self.assertEqual([v["title"] for v in sorted(fake.views, key=lambda v: v["position"])],
-                         ["All"] + [title for title, _names in seed.VIEWS if title != "Operations"] + ["Operations"])
+                         ["All"] + [title for title, _names in seed.PREVIOUS_VIEWS if title != "Operations"] + ["Operations"])
         operations = view_id(fake, "Operations")
         self.assertEqual(max(v["position"] for v in fake.views), next(v["position"] for v in fake.views
                                                                       if v["id"] == operations))
@@ -659,7 +660,7 @@ def release_1_11_project():
     """A project as 1.10.0 and 1.11.0 seeded it: their names, their tabs from position 0, their paths."""
     earlier_path = {new: old for old, new in seed.MOVED_PLAYBOOKS.items()}
     former = {new: olds[0] for new, olds in seed.FORMER_NAMES.items()}
-    titles = [former.get(title, title) for title, _names in seed.VIEWS if title != "Examples"]
+    titles = [former.get(title, title) for title, _names in seed.PREVIOUS_VIEWS if title != "Examples"]
     fake = FakeSemaphore(templates=(), environments=tuple(former.get(name, name) for name in seed.VARIABLE_GROUPS),
                          views=tuple((title, index) for index, title in enumerate(titles)), projects=("Ansible Practice",))
     fake.repositories[0]["name"], fake.inventories[0]["name"] = "Local lab folder", "Lab inventory file"
@@ -671,7 +672,7 @@ def release_1_11_project():
     fake.users[0]["name"] = "Lab Administrator"
     ids = {view["title"]: view["id"] for view in fake.views}
     for lesson in seed.LESSONS:
-        tab = seed.FORMER_TAB_OF.get(lesson[0], seed.VIEW_OF[lesson[0]])
+        tab = seed.FORMER_TAB_OF.get(lesson[0], PREVIOUS_TAB[lesson[0]])
         fake.add_template(name=lesson[0], playbook=earlier_path.get(lesson[1], lesson[1]), repository_id=3, inventory_id=4,
                           view_id=ids[former.get(tab, tab)], environment_ids=[fake.environments[0]["id"]])
     return fake
@@ -755,15 +756,15 @@ class FeatureNamesTests(unittest.TestCase):
                          ("Defaults", "{}", [{"id": 9, "name": "API_TOKEN", "type": "var"}]))
         self.assertEqual(fake.users[0], {"id": 1, "username": "admin", "name": "Ansible Admin", "email": "admin@example.test",
                                          "admin": True, "alert": False})
-        # Tabs: All first, then the features in the order of a fresh seed, each template on its own.
+        # Tabs: All first, then the features in the earlier layout unless the operator reorganizes tabs, each template on its own.
         ordered = sorted(fake.views, key=lambda view: view["position"])
-        self.assertEqual([view["title"] for view in ordered], ["All"] + [title for title, _names in seed.VIEWS])
-        self.assertEqual([view["position"] for view in ordered], list(range(len(seed.VIEWS) + 1)))
+        self.assertEqual([view["title"] for view in ordered], ["All"] + [title for title, _names in seed.PREVIOUS_VIEWS])
+        self.assertEqual([view["position"] for view in ordered], list(range(len(seed.PREVIOUS_VIEWS) + 1)))
         titles = {view["id"]: view["title"] for view in fake.views}
         for template in fake.templates.values():
             lesson = next(lesson for lesson in seed.LESSONS if lesson[0] == template["name"])
             with self.subTest(template=template["name"]):
-                self.assertEqual((template["playbook"], titles[template["view_id"]]), (lesson[1], seed.VIEW_OF[lesson[0]]))
+                self.assertEqual((template["playbook"], titles[template["view_id"]]), (lesson[1], PREVIOUS_TAB[lesson[0]]))
                 # Nothing else of a template changes.
                 # (A saved template comes back with its list of vaults, here empty.)
                 changed = ("playbook", "view_id", "vaults")

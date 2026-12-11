@@ -34,7 +34,7 @@ jobs:
               platforms/azure/{network,controller,targets,power,remove}.yml; do
             ansible-playbook -i inventories/lab.ini.example --syntax-check "$playbook"
           done
-          ansible-lint --offline playbooks/ examples/ onboard/ platforms/
+          ANSIBLE_INVENTORY="$PWD/inventories/lab.ini.example" ansible-lint --offline playbooks/ examples/ onboard/ platforms/
       - name: Confirm the installers default to a plan
         run: |
           for installer in controller/install-controller.sh controller/install-controller-el9.sh; do

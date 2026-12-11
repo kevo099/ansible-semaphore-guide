@@ -67,7 +67,9 @@ does not mean that sudo, services or a security baseline have been validated.
 
 ## Lesson 2: manage a banner and time service
 
-Read [`baseline.yml`](../playbooks/baseline/baseline.yml), then:
+Each apply consumes [one successful preview](inventory-checks.md). Run from the
+guide root under the same account. Review the first preview before applying,
+then preview again for the repeat test.
 
 ```bash
 ansible-playbook playbooks/baseline/baseline.yml --syntax-check
@@ -75,6 +77,8 @@ ansible-playbook playbooks/baseline/baseline.yml --limit lab-ubuntu \
   --private-key ~/.ssh/ansible_lab -K --check --diff
 ansible-playbook playbooks/baseline/baseline.yml --limit lab-ubuntu \
   --private-key ~/.ssh/ansible_lab -K --diff
+ansible-playbook playbooks/baseline/baseline.yml --limit lab-ubuntu \
+  --private-key ~/.ssh/ansible_lab -K --check --diff
 ansible-playbook playbooks/baseline/baseline.yml --limit lab-ubuntu \
   --private-key ~/.ssh/ansible_lab -K --diff
 ```
@@ -184,6 +188,8 @@ Reboot is disabled by default. The playbook reports whether the OS requests
 one. A separately planned run can enable it with a real JSON boolean:
 
 ```bash
+ansible-playbook playbooks/patching/patch.yml --limit lab-ubuntu \
+  --private-key ~/.ssh/ansible_lab -K --check --diff -e '{"allow_reboot":true}'
 ansible-playbook playbooks/patching/patch.yml --limit lab-ubuntu \
   --private-key ~/.ssh/ansible_lab -K -e '{"allow_reboot":true}'
 ```

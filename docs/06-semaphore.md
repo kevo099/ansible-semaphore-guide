@@ -26,6 +26,11 @@ templates ask for their one host when you run them. Keep their local-folder
 repository and file inventory; the Git repository and static inventories below
 are for the manual setup.
 
+**For later additions through the controller scripts**, keep the seeded
+**Ping** template on **Inventory file** with **Limit** set to `lab`.
+The one-host static inventories in step 3 and the fixed limits in step 6
+each restrict a job to its original target. [Check the selection in Stage 4](stage-4-add-target-first-job.md#check-which-hosts-ping-selects).
+
 ## Open your private browser connection
 
 **Where: workstation.** Keep this SSH session open:
@@ -121,7 +126,7 @@ Use **Repositories → New Repository** to add **Guide examples**:
 | Field | Value |
 | --- | --- |
 | URL or path | `https://github.com/kevo099/ansible-semaphore-guide.git` |
-| Branch / Tag | `v1.2.0`, the reviewed examples |
+| Branch / Tag | `v1.14.0`, which includes the playbook paths in step 6 |
 | Access Key | `No repository credential` (or the built-in **None**) |
 
 The release tag gives the job a deliberate version of the examples. A tag
@@ -206,13 +211,9 @@ does not list those fields.
 Templates**, select the pencil next to **All**, add a tab such as `Baseline` or
 `Patching`, and save; then open each template and choose its tab in the
 **View** field. A tab only changes how the list is shown: a template's limit,
-variables and access stay the same. Tabs cannot be nested, so the seeded
-controllers create one tab per feature: **Baseline** and **Patching**, one
-flat tab per STIG system and version, such as **STIG · RHEL 9** and
-**STIG · Ubuntu 24.04**, **Operations**, with **Health report** and **Reboot
-one target**, and **Examples**, with **Users** and **Webserver**. They start
-each STIG template's name with its system, so the **All** tab still shows
-which system each one is for.
+variables and access stay the same. The installers put **Checks**, **Baseline**, **Patching**
+and **Reboot** first, followed by four STIG tabs by system and then **Examples**.
+**All** includes every template. [See the complete layout and adopt it on an existing controller](task-tabs.md).
 
 ## Step 7: qualify a complete job
 
@@ -227,8 +228,9 @@ run in check mode.
 1. Run **Ubuntu — Ping**. Verify target identity, `changed=0`, and no failures.
 2. Run **Baseline preview**. Read all predicted changes and skipped tasks.
 3. Run **Baseline apply**. Verify the target banner and time service separately.
-4. Repeat **Baseline apply**. Expect no immediate managed-state changes.
-5. Change the banner manually on the disposable target, rerun the template,
+4. Repeat **Baseline preview** and **Baseline apply**. Expect no immediate
+   managed-state changes. Each apply uses [one preview](inventory-checks.md).
+5. Change the banner manually on the disposable target, preview and apply again,
    and verify the specific drift was repaired.
 6. Repeat the same sequence with the Alma target and its own sudo credential.
 
