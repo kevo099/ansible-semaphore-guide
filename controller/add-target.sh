@@ -16,9 +16,9 @@
 # Azure Run Command. Prefer the RSA key: STIG and FIPS crypto policies can stop a
 # target from offering its Ed25519 host key.
 #   sudo ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
-# The script scans the target, compares every scanned key against that fingerprint, and
-# keeps only the matching key. It adds the inventory line first and records that key
-# only after the edit succeeds, so a mismatch or a missing group section changes nothing.
+# The script compares each scanned key against that fingerprint. It checks with Ansible
+# that the lab group selects the target, replaces the inventory as a whole, then records
+# the matching key. A mismatch or a disconnected group leaves both files unchanged.
 # Running it again for a host it added, with the same values, changes nothing. A rebuilt
 # VM keeps its inventory line but has a new host key: the script prints the commands
 # that remove the old key, and once that is done it trusts the verified new key without
@@ -138,6 +138,87 @@ inventory="$lab_dir/inventories/lab.ini"
 { exec 9<"$lab_dir/inventories"; } 2>/dev/null || { echo 'Missing inventory or known-hosts file.'; exit 1; }
 flock -w 120 9 || { echo "Another add-target.sh run is changing $lab_dir; run this again when it has finished."; exit 1; }
 [[ -f "$inventory" && -f "$known_hosts" ]] || { echo 'Missing inventory or known-hosts file.'; exit 1; }
+# As in remove-target.sh, never fall back to root to write an editor's inventory.
+for file in "$inventory" "$known_hosts"; do
+  [[ ! -L "$file" ]] || { echo "$file is a symbolic link; edit it by hand instead."; exit 1; }
+done
+lab_owner=$(stat -c %U -- "$(dirname -- "$inventory")")
+if [[ $lab_owner == UNKNOWN || $(stat -c %U -- "$inventory") != "$lab_owner" ]]; then
+  echo "$inventory and its folder must have the same known owner; nothing was changed."
+  exit 1
+fi
+if [[ $known_hosts == /etc/semaphore/known_hosts ]] && ! runuser -u semaphore -- test -r "$inventory"; then
+  echo "Semaphore cannot read $inventory. Check its group, mode and parent directories. Nothing was changed."
+  exit 1
+fi
+writer=()
+if [[ $lab_owner != root ]]; then writer=(runuser -u "$lab_owner" --); fi
+
+# Check the proposed inventory with the same host pattern and limit as Ping. A group
+# header alone does not imply membership in lab. Check existing entries too, since
+# an edit after onboarding can disconnect a whole group. Never widen the scope here.
+check_inventory() {
+  "${writer[@]}" python3 -I - "$inventory" "$group" "$1" "$address" "$2" <<'PY'
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+path = Path(sys.argv[1]).absolute()
+group, name, address, check_only = sys.argv[2:]
+original = path.read_text()
+content = original
+if check_only == "no":
+    lines = original.splitlines()
+    header = re.compile(r"\[" + re.escape(group) + r"\]\s*(?:#.*)?")
+    start = next((i for i, line in enumerate(lines) if header.fullmatch(line.strip())), None)
+    if start is None:
+        raise SystemExit(f"Inventory lacks the [{group}] section; nothing was changed.")
+    index = start + 1
+    while index < len(lines) and lines[index].strip() and not lines[index].lstrip().startswith("["):
+        index += 1
+    lines.insert(index, f"{name} ansible_host={address}")
+    content = "\n".join(lines) + "\n"
+
+# Parse only INI, away from project plugins, local settings and Vault files. Do not
+# echo parser diagnostics, which may contain private inventory lines.
+ansible = "/opt/ansible-venv/bin/ansible"
+if not Path(ansible).is_file():
+    ansible = shutil.which("ansible")
+if not ansible:
+    raise SystemExit("Cannot check the inventory. Install the controller's Ansible runtime first.")
+with tempfile.TemporaryDirectory(prefix=".check-", dir=path.parent) as work:
+    candidate = Path(work, "lab.ini")
+    candidate.write_text(content)
+    result = subprocess.run(
+        [ansible, "lab", "-i", str(candidate), "--limit", "lab", "--list-hosts"],
+        cwd=work, env={"HOME": work, "PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8",
+                       "ANSIBLE_INVENTORY_ENABLED": "ini", "ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED": "True"},
+        text=True, capture_output=True, timeout=60)
+    if result.returncode:
+        raise SystemExit(f"Ansible could not read the proposed inventory. Check {path} with "
+                         "ansible-inventory --graph and verify [lab:children]. Nothing was changed.")
+    if name not in {line.strip() for line in result.stdout.splitlines()[1:]}:
+        raise SystemExit(f"Ping would skip {name}. Check that [{group}] belongs to [lab:children] "
+                         f"in {path} and that no host is named lab. Nothing was changed.")
+    if check_only == "no":
+        # The temporary folder inherits the installed directory's setgid group.
+        # Replace whole so a simultaneous job cannot read a half-written inventory.
+        metadata = path.stat()
+        if candidate.stat().st_gid != metadata.st_gid:
+            os.chown(candidate, -1, metadata.st_gid)
+        candidate.chmod(stat.S_IMODE(metadata.st_mode))
+        if shutil.which("selinuxenabled") and subprocess.run(["selinuxenabled"]).returncode == 0:
+            subprocess.run(["chcon", "--reference", path, candidate], check=True)
+        if path.is_symlink() or path.read_text() != original:
+            raise SystemExit("Inventory changed during the check. Retry with the latest file.")
+        candidate.replace(path)
+PY
+}
 # A name the VM printed can be left out of the paste and given as an option instead.
 refuse_name() {
   echo "$1"
@@ -191,6 +272,7 @@ if [[ -n "$existing" ]]; then
     exit 1
   fi
   if [[ $trusted_matches == yes ]]; then
+    check_inventory "$name" yes
     echo "Already present: $name ($address) is in $inventory and its verified key is trusted; nothing changed."
     exit 0
   fi
@@ -214,6 +296,7 @@ if [[ -n "$owner" ]]; then
   owner_line=$(awk -v n="$owner" '$1 == (n "") {print $1, $2, NF; exit}' "$inventory")
   if [[ $name_pasted == yes && $trusted_matches == yes && "$owner_line" == "$owner ansible_host=$address 2" &&
         $(section_of "$owner") == "$group" ]]; then
+    check_inventory "$owner" yes
     echo "Already present as $owner: $address is in $inventory under that name and its verified key is trusted; nothing changed."
     echo "The machine calls itself $name. To list it under that name instead, retire $owner first: sudo bash controller/remove-target.sh --name $owner"
     exit 0
@@ -248,35 +331,8 @@ if [[ ! -s "$matched" ]]; then
   exit 1
 fi
 
-# The inventory line comes first; a rebuilt VM's line is already there.
-if [[ $key_only == no ]]; then
-  # The lab folder belongs to its editor, who could swap the file for a link while this
-  # runs: write it as its owner, who can reach nothing that way that the account could
-  # not reach before. Root's own rights are used only for the service known-hosts file.
-  lab_owner=$(stat -c %U -- "$(dirname -- "$inventory")")
-  writer=()
-  if [[ $lab_owner != root && $lab_owner != UNKNOWN && $(stat -c %U -- "$inventory") == "$lab_owner" ]]; then
-    writer=(runuser -u "$lab_owner" --)
-  fi
-  "${writer[@]}" python3 -I - "$inventory" "$group" "$name" "$address" <<'PY'
-import re
-import sys
-from pathlib import Path
-path, group, name, address = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-lines = Path(path).read_text().splitlines()
-# Read section headers as Ansible does: surrounding spaces and a trailing # comment
-# are allowed. Ansible cannot parse a header followed by a ; comment.
-header = re.compile(r"\[" + re.escape(group) + r"\]\s*(?:#.*)?")
-starts = [i for i, line in enumerate(lines) if header.fullmatch(line.strip())]
-if not starts:
-    raise SystemExit(f"Inventory lacks the [{group}] section; nothing was changed.")
-index = starts[0] + 1
-while index < len(lines) and lines[index].strip() and not lines[index].lstrip().startswith("["):
-    index += 1
-lines.insert(index, f"{name} ansible_host={address}")
-Path(path).write_text("\n".join(lines) + "\n")
-PY
-fi
+# Check even a rebuilt target before trusting a replacement key.
+check_inventory "$name" "$key_only"
 # Trust the key only now, so a refused inventory edit leaves known_hosts unchanged.
 [[ $trusted_matches == yes ]] || cat "$matched" >> "$known_hosts"
 if [[ $key_only == yes ]]; then

@@ -117,9 +117,12 @@ checks each one as it checks its options; it refuses `localhost`, a group name
 such as `lab`, `ubuntu` or `enterprise_linux`, a name the inventory lists with
 another address or group, an address it lists under another name, and a group
 with no section in the inventory. It then scans the address with
-`ssh-keyscan`, keeps only the key whose fingerprint matches, adds the line
-`NAME ansible_host=ADDRESS` under the group in `lab.ini`, and only then appends
-that key to `/etc/semaphore/known_hosts`. A mismatch changes nothing and prints
+`ssh-keyscan` and keeps only the key whose fingerprint matches. As the lab
+folder's owner, it checks a private copy of `lab.ini` with the proposed line
+`NAME ansible_host=ADDRESS`. Ansible must parse the file and select the name
+with `--limit lab`, even on a repeat run. The helper replaces the file in one
+step when adding a line, then appends the verified key to
+`/etc/semaphore/known_hosts`. A mismatch changes nothing and prints
 the scanned fingerprints, unverified, so you can investigate. Runs on one lab
 folder take turns; one that waits more than two minutes for another stops and
 changes nothing.
@@ -255,6 +258,49 @@ such as `ansible-vault create`, need the `chgrp` and `chmod` above before
 Semaphore can read them. `find /opt/ansible-lab ! -group semaphore` must print
 nothing.
 
+## Check which hosts Ping selects
+
+After adding a target, start a new **Ping** job. Its first message shows how
+many hosts the limit selected, how many are in `lab`, and how many are outside
+it. For example, after adding a second host, expect
+`Ping selected 2 of 2 lab hosts. 0 outside lab.` An already running play
+keeps its initial selection.
+
+If a name is missing, run these checks on the controller. Use your installation's
+`--lab-dir` in place of the default below. Both commands run as Semaphore's
+service account and stop before contacting any target.
+
+```bash
+cd /opt/ansible-lab
+sudo -u semaphore /opt/ansible-venv/bin/ansible-inventory -i inventories/lab.ini --graph
+sudo -u semaphore /opt/ansible-venv/bin/ansible-playbook -i inventories/lab.ini playbooks/baseline/ping.yml --limit lab --list-hosts
+```
+
+On a controller from before v1.12.0 use `playbooks/ping.yml`. Stop on a parse
+warning, even if an older release lists some hosts.
+
+1. **Missing from the graph.** Check the path on the helper's `Added` line.
+   The installed controller uses `/opt/ansible-lab/inventories/lab.ini`.
+   Editing the guide clone, another file beside `lab.ini`, or a separate Static
+   inventory in Semaphore leaves that file unchanged.
+2. **In the graph but absent from the play.** Look under `@lab`. A host line
+   goes under `[ubuntu]` or `[enterprise_linux]`. A line appended under
+   `[lab:vars]` defines a variable. Each intended group must belong to
+   `[lab:children]`, as in [the example](../inventories/lab.ini.example).
+   Review the group's members before adding it, since other jobs also target
+   `lab`. Never name a host `lab`. Repeat both checks after editing.
+3. **Listed by both commands but missing from the job.** In the **Ping**
+   template, check **Inventory file** (type **File**, repository **Local
+   playbooks**, path `inventories/lab.ini`) and **Limit** (`lab`). Look for a
+   second `--limit` in **CLI args**. A single hostname selects only that
+   machine. The [manual templates](06-semaphore.md#step-3-create-two-inventories)
+   deliberately use separate static inventories. Keep the narrower limits on
+   the STIG and single-machine reboot jobs.
+
+The helper checks membership in the file it edits. A template can still
+choose another inventory or a narrower limit. No controller restart or Git
+commit is needed for a new job to read the installed file.
+
 ## Do: run Ping and Baseline preview
 
 **Where: Semaphore, the Baseline tab of the Ansible Automation project.** Start a
@@ -316,10 +362,10 @@ dialog's **Dry Run** and **Diff** switches apply to that one run only.
 [Chapter 6, step 7](06-semaphore.md#step-7-qualify-a-complete-job) has the
 full qualification, including a deliberate drift repair.
 
-When one host fails a task, the lessons stop the other hosts too, and an
-unreachable host marks the whole run failed. So a broken or powered-off target
-in `lab` gets in the way of all the others: start or fix it, or retire it as
-the next section shows.
+**Ping** and **Health report** continue on the other hosts when one fails.
+The job still fails, and the recap identifies the affected host. Baseline
+and patching stop on a failure. Fix or retire the broken target before
+continuing.
 
 ## Do: rebuild or retire a target
 
@@ -462,8 +508,7 @@ cd ~/ansible-semaphore-guide
 sudo python3.12 controller/check-controller.py
 ```
 
-The readiness report ends with `"passed": true`. In Semaphore, the **Lab
-inventory file** shows **Target sudo password** as its **Sudo Credentials**, or every
+The readiness report ends with `"passed": true`. In Semaphore, the **Inventory file** shows **Target sudo password** as its **Sudo Credentials**, or every
 template lists **Lab vault password** under **Vaults**. **Ping** and
 **Baseline preview** succeed for the new host, and Ping names its
 distribution. The target is onboarded.
@@ -488,7 +533,8 @@ distribution. The target is onboarded.
 | `add-target.sh` says `Missing inventory or known-hosts file` | Another lab folder than `/opt/ansible-lab`, or the controller was not made by the installer | Add `--lab-dir DIR`; on a controller set up by hand, follow [manual access](manual-access.md) instead. |
 | Ping fails with `Host key verification failed`, or `add-target.sh` says `NAME (ADDRESS) is in ..., but known-hosts holds a different key` | The VM was rebuilt or restored at the same address and has new host keys | After verifying at the console why the key changed, follow [rebuild or retire a target](#do-rebuild-or-retire-a-target): `remove-target.sh`, then onboard it again. Or read its lines again, with `inventory-info.sh` or by preparing it again, run `add-target.sh --from-info` with them, run the two commands it prints, then run it once more: it trusts the new key and keeps the inventory line. |
 | Ping fails with `Permission denied (publickey)` | `svc_ansible` lacks the service key, the controller was reinstalled with a new key, or an `AllowUsers`/`AllowGroups` rule leaves the account out | Compare `sudo ssh-keygen -lf /home/svc_ansible/.ssh/authorized_keys` on the VM with `sudo ssh-keygen -lf /etc/semaphore/svc_ansible.pub` on the controller; run [Stage 2's one command](stage-2-existing-machines.md#do-onboard-it-in-one-command-from-the-controller) again, which gives the account the controller's current key. |
-| Ping or Baseline fails for every host while only one is broken | The lessons stop all hosts when one fails, and an unreachable host fails the run | Fix or retire the broken host, then run again. |
+| A later target is missing, or the helper says `Ping would skip` | Inventory file, group membership and template limit | [Compare the graph and selected hosts](#check-which-hosts-ping-selects). |
+| Baseline stops when one host fails | Baseline stops the other hosts too | Run Ping to check each machine, then fix or retire the failed one. |
 | Baseline preview says `Missing sudo password` | Semaphore has no sudo password for the inventory | [Give Semaphore the sudo password](#do-give-semaphore-the-sudo-password): `sudo python3.12 controller/lab-sudo.py`. |
 | A task fails with `Destination /etc not writable`, or similar only when something must change | **Target sudo password** has a Username | `sudo python3.12 controller/lab-sudo.py --replace` stores the password anew with an empty Username. |
 | `Incorrect sudo password`, or the account is locked after several tries | Semaphore's password differs from the VM's, for example one shared credential for targets whose passwords differ; after a vendor STIG, `faillock` locks the account after three failures | Reset the lock at the VM's console as its administrator with `sudo faillock --user svc_ansible --reset`, or through Azure Run Command, before the next run. Then make the two agree: `sudo python3.12 controller/lab-sudo.py --replace` with the targets' password, or give each target its own with Vault. [The runbooks](runbooks.md#svc_ansible-is-locked-out-after-hardening) have the sequence. |

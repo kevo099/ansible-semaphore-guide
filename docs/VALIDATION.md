@@ -20,6 +20,7 @@ run; this page only summarizes them.
 
 | Scope | Result | Record |
 | --- | --- | --- |
+| Adding targets between jobs | A RHEL 9.8 controller running the public v1.13.0 release picked up Ubuntu 24.04 on the next Ping. Tested the changes below with both onboarding helpers and the same Semaphore templates. | [Inventory checks](#adding-targets-between-jobs) |
 | Core guide on fresh VMs (chapters 2 to 10) | Three fresh controllers (Ubuntu installer, Ubuntu manual, seeded AlmaLinux), two fresh targets, all five lessons, the UI templates, Git and Vault, and an isolated restore, on ansible-core 2.20.8; rechecks on registered RHEL and Ubuntu Pro guests and on Rocky Linux 9.8, then on 2.20.9. | [September 2026 core verification](validation/2026-09-baseline.md) |
 | ansible-core 2.21.4 | Both installers resolved exactly the pinned set and passed readiness. A seeded RHEL 9.8 controller then seeded eleven templates and ran ten of them against an Ubuntu 24.04 Ubuntu Pro target, including `changed=0` repeats and a STIG apply with the approved reboot. | [2.21.4 requalification](validation/2026-09-community.md#ansible-core-2214-requalification) |
 | Semaphore Community features (chapters 14 to 18 and the appendices) | Each capability is classified as working, paid only or not present in 2.19.12, with its live result and limits. | [Community coverage](COMMUNITY-COVERAGE.md) and [the campaign record](validation/2026-09-community.md) |
@@ -95,6 +96,29 @@ the Azure page.
   [its record](validation/2026-09-azure.md#not-established) and the
   [onboarding and STIG record](validation/2026-09-onboard-stig.md#not-established).
 
+## Adding targets between jobs
+
+On December 11, 2026, a RHEL 9.8 test controller installed from `v1.13.0`
+ran the seeded **Ping** against itself, then against itself and an Ubuntu
+24.04 guest added with `controller/add-target.sh --from-info`. The second
+job reached both without a service restart. The same two guests exercised
+the changes in this checkout after an in-place update.
+
+| Test | Public v1.13.0 | With the changes |
+| --- | --- | --- |
+| Remove one OS group from `[lab:children]` and repeat the add | Reported the host as present. Ping reached only the other host. | The helper refused the disconnected target and left both files intact. Ping counted one host outside `lab`. |
+| Add an unreachable entry alongside two healthy hosts | Ping stopped before either healthy host reported its OS. | Both reported their OS. The unreachable entry still failed the job. |
+| Reference an undefined child group at the end of the file | Ansible warned and the job passed on the earlier entries. | Inventory parsing failed the job before any tasks ran. |
+
+After the update, removing and re-adding each host in turn changed the Ping
+count from two to one and back to two. Repeating an add kept a single entry.
+The file owner, group, permissions and SELinux context survived each change.
+A single `controller/onboard-target.sh --keep-password` run recognized the
+existing RHEL host and added Ubuntu again. Both hosts passed Baseline preview,
+Patch preview and Health report. The checks used the seeded local repository
+and file inventory. They did not apply patches or exercise a remote Git
+inventory.
+
 ## Repeat the offline checks
 
 **Where: your development working copy.** These checks parse source and run
@@ -106,11 +130,11 @@ python3.12 -m venv .venv
 .venv/bin/python scripts/validate.py
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/ansible-galaxy collection install -r platforms/azure/requirements.yml
-for playbook in playbooks/*.yml playbooks/stig/*/*/*.yml onboard/existing/*.yml examples/semaphore/*.yml \
+for playbook in playbooks/*.yml playbooks/{baseline,patching,operations,examples,stig}/*.yml playbooks/stig/*/*/*.yml onboard/existing/*.yml examples/semaphore/*.yml \
     platforms/azure/{network,controller,targets,power,remove}.yml; do
   .venv/bin/ansible-playbook -i inventories/lab.ini.example --syntax-check "$playbook"
 done
-.venv/bin/ansible-lint --offline playbooks/ examples/ onboard/ platforms/
+ANSIBLE_INVENTORY="$PWD/inventories/lab.ini.example" .venv/bin/ansible-lint --offline playbooks/ examples/ onboard/ platforms/
 for installer in controller/install-controller.sh controller/install-controller-el9.sh; do
   bash "$installer" | grep '^Plan:'
   bash "$installer" --plan >/dev/null

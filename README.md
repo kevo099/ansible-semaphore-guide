@@ -96,8 +96,12 @@ sudo bash controller/add-target.sh --from-info
 sudo python3.12 controller/lab-sudo.py
 ```
 
-[The runbooks](docs/runbooks.md) give the same kind of short sequence for the
-tasks that come later.
+**Adding another machine?** Repeat the target steps, then run the same **Ping**
+template. The installer points it at the controller's inventory file and sets
+**Limit** to `lab`. If a host is missing, [check which hosts Ping selects](docs/stage-4-add-target-first-job.md#check-which-hosts-ping-selects)
+before running any job that makes changes.
+
+[The runbooks](docs/runbooks.md) cover the other day-to-day tasks.
 
 The examples are platform-neutral, with two worked platforms:
 [Proxmox VE](docs/platform-proxmox.md), where the cloud-init file is attached

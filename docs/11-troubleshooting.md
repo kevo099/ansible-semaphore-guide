@@ -21,6 +21,7 @@ or loosen security controls without understanding what failed.
 | Semaphore task fails with `Destination /etc not writable` or similar only when something must change | The sudo credential's Username | Leave it empty. Semaphore passes a username there as `--become-user`, so tasks become that user instead of root. |
 | Semaphore cannot read a file (`Permission denied`) in a folder or bare repository it reads through the `semaphore` group | The file's group and mode, for example `find DIR ! -group semaphore` | Hand the file to the group with `sudo chgrp semaphore` and make it group-readable; do not add your account to that group or loosen the folder. |
 | `requiretty` or sudo/PTY issue | Scoped sudoers settings and pipelining | Validate the intended service account's rule with `visudo`; preserve password-backed sudo. |
+| Only earlier hosts appear or the job reports a partial inventory | Inventory source, `[lab:children]`, template Limit and CLI args | [Compare the inventory graph and the play's selected names](stage-4-add-target-first-job.md#check-which-hosts-ping-selects) as the service account. Fix any parse error first. |
 | No hosts matched | Working directory, inventory path, `lab` group and `--limit` | Run `ansible-inventory --graph` and `--list-hosts` before applying anything. |
 | Explicit limit rejected | Missing limit or literal `all`/`*` | Name one approved target or the intended lab group. |
 | Reboot option rejected | Boolean versus string | Use JSON `{"allow_reboot":true}` in extra variables. |

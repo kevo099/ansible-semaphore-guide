@@ -26,6 +26,11 @@ templates ask for their one host when you run them. Keep their local-folder
 repository and file inventory; the Git repository and static inventories below
 are for the manual setup.
 
+**For later additions through the controller scripts**, keep the seeded
+**Ping** template on **Inventory file** with **Limit** set to `lab`.
+The one-host static inventories in step 3 and the fixed limits in step 6
+each restrict a job to its original target. [Check the selection in Stage 4](stage-4-add-target-first-job.md#check-which-hosts-ping-selects).
+
 ## Open your private browser connection
 
 **Where: workstation.** Keep this SSH session open:
@@ -121,7 +126,7 @@ Use **Repositories → New Repository** to add **Guide examples**:
 | Field | Value |
 | --- | --- |
 | URL or path | `https://github.com/kevo099/ansible-semaphore-guide.git` |
-| Branch / Tag | `v1.2.0`, the reviewed examples |
+| Branch / Tag | `v1.13.0`, which includes the playbook paths in step 6 |
 | Access Key | `No repository credential` (or the built-in **None**) |
 
 The release tag gives the job a deliberate version of the examples. A tag

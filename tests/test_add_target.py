@@ -6,6 +6,7 @@ from pathlib import Path
 import select
 import shutil
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -73,7 +74,7 @@ class AddTargetTests(unittest.TestCase):
     def environment(self, served=None):
         scan = self.work / "scan.pub"
         scan.write_text((served or self.key)["line"])
-        return dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", SCAN_KEY=str(scan), CALLS=str(self.calls))
+        return dict(os.environ, PATH=f"{self.bin}:{Path(sys.executable).parent}:{os.environ['PATH']}", SCAN_KEY=str(scan), CALLS=str(self.calls))
 
     def add(self, name="lab-alma", address=f"{TEST_NET}.12", group="enterprise_linux", fingerprint=None, served=None):
         return subprocess.run(
@@ -252,6 +253,84 @@ class AddTargetTests(unittest.TestCase):
         result = self.add(name="lab-ubuntu", group="ubuntu")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.known_hosts.read_text(), "")
+
+    def test_later_additions_reach_the_same_ping_play_without_widening_a_host_limit(self):
+        playbook = ROOT / "playbooks" / "baseline" / "ping.yml"
+
+        def selected(limit):
+            result = subprocess.run(
+                [str(Path(sys.executable).with_name("ansible-playbook")), "-i", str(self.inventory),
+                 str(playbook), "--limit", limit, "--list-hosts"], cwd=ROOT, capture_output=True,
+                text=True, timeout=60, check=True)
+            return {line.strip() for line in result.stdout.splitlines() if line.strip().startswith("lab-")}
+
+        self.inventory.chmod(0o640)
+        before = self.inventory.stat()
+        self.assertEqual(self.add().returncode, 0)
+        self.assertEqual(selected("lab"), {"lab-alma"})
+        for suffix, group in (("13", "ubuntu"), ("14", "enterprise_linux")):
+            result = self.paste(self.info(name="lab-" + suffix, address=f"{TEST_NET}.{suffix}", group=group))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(selected("lab"), {"lab-alma", "lab-13", "lab-14"})
+        self.assertEqual(selected("lab-alma"), {"lab-alma"})
+        after = self.inventory.stat()
+        self.assertEqual((after.st_uid, after.st_gid, after.st_mode), (before.st_uid, before.st_gid, before.st_mode))
+
+    def test_disconnected_group_blocks_new_hosts_reruns_aliases_and_rebuilt_keys(self):
+        self.assertEqual(self.add().returncode, 0)
+        self.inventory.write_text(self.inventory.read_text().replace("ubuntu\nenterprise_linux\n", "ubuntu\n"))
+        for case, attempt in (
+                ("new", lambda: self.add(name="new", address=f"{TEST_NET}.13")),
+                ("rerun", self.add),
+                ("alias", lambda: self.paste(self.info(name="alias"))),
+                ("missing key", self.add)):
+            with self.subTest(case=case):
+                if case == "missing key":
+                    self.known_hosts.write_text("")
+                before = self.state()
+                result = attempt()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("[lab:children]", result.stderr)
+                self.assertEqual(self.state(), before)
+
+    def test_nested_groups_work_but_partial_parses_and_a_host_named_lab_do_not(self):
+        nested = INVENTORY.replace("[lab:children]", "[lab:children]\nservers\n[servers:children]")
+        self.inventory.write_text(nested)
+        result = self.add()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for tail in ("[other:children]\nmissing_group", "[other]\nlab"):
+            with self.subTest(tail=tail):
+                self.inventory.write_text(nested + "\n" + tail + "\n")
+                before = self.state()
+                result = self.add()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("missing_group", result.stdout + result.stderr)
+                self.assertEqual(self.state(), before)
+
+    def test_a_failed_selinux_label_copy_preserves_the_previous_inventory_and_trust(self):
+        for command, contents in (("selinuxenabled", "exit 0"), ("chcon", 'echo "$1" >> "$CALLS"; exit 1')):
+            program = self.bin / command
+            program.write_text("#!/bin/sh\n" + contents + "\n")
+            program.chmod(0o755)
+        before = self.state()
+        result = self.add()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--reference", self.calls.read_text())
+        self.assertEqual(self.state(), before)
+        self.assertEqual(list(self.inventory.parent.iterdir()), [self.inventory])
+
+    def test_link_in_place_of_inventory_or_known_hosts_is_refused(self):
+        for path in (self.inventory, self.known_hosts):
+            with self.subTest(path=path.name):
+                actual = path.with_suffix(".original")
+                path.rename(actual)
+                path.symlink_to(actual)
+                before = self.state()
+                result = self.add()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("symbolic link", result.stdout)
+                self.assertEqual(self.state(), before)
+                actual.replace(path)
 
     def test_a_rebuilt_vm_keeps_its_line_and_gets_its_new_key_trusted(self):
         # A rebuilt VM keeps its name and address and has a new host key.

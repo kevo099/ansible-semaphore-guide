@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -180,7 +181,7 @@ class AddTargetInfoMixin:
         with tempfile.TemporaryDirectory() as work:
             inventory = Path(work, "lab", "inventories", "lab.ini")
             inventory.parent.mkdir(parents=True)
-            inventory.write_text("[ubuntu]\n\n[enterprise_linux]\n")
+            inventory.write_text("[ubuntu]\n\n[enterprise_linux]\n\n[lab:children]\nubuntu\nenterprise_linux\n")
             Path(work, "known_hosts").write_text("")
             # add-target.sh needs root and scans the target; stand-ins answer for both.
             path = stand_ins(work, {"id": "echo 0", "ssh-keyscan": f'for last; do :; done; echo "$last {key}"',
@@ -188,7 +189,8 @@ class AddTargetInfoMixin:
             result = subprocess.run([BASH, str(ROOT / "controller" / "add-target.sh"), "--from-info", *options,
                                      "--lab-dir", str(Path(work, "lab")),
                                      "--known-hosts", str(Path(work, "known_hosts"))],
-                                    input=output, capture_output=True, text=True, env=dict(os.environ, PATH=path),
+                                    input=output, capture_output=True, text=True,
+                                    env=dict(os.environ, PATH=f"{path}:{Path(sys.executable).parent}"),
                                     timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(entry + "\n", inventory.read_text())
