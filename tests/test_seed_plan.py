@@ -103,15 +103,15 @@ class SeedPlanTests(unittest.TestCase):
             else:
                 self.assertEqual(template["survey_vars"], [])
 
-    def test_the_tabs_are_the_features_in_the_order_releases_added_them(self):
+    def test_checks_come_first_and_restart_has_a_separate_tab(self):
         plan = self.plan()
-        # An update adds a missing tab after the existing ones, so a fresh seed puts the newest last too.
-        self.assertEqual(seed.VIEWS[-2:], [("Operations", ["Health report", "Reboot one target"]),
-                                           ("Examples", ["Users", "Webserver"])])
         self.assertEqual([title for title, _names in seed.VIEWS],
-                         ["Baseline", "Patching"] + [f"STIG · {label}" for label, *_rest in seed.STIG_SYSTEMS]
-                         + ["Operations", "Examples"])
-        self.assertEqual(seed.VIEWS[0], ("Baseline", ["Ping", "Baseline preview", "Baseline apply"]))
+                         ["Checks", "Baseline", "Patching", "Reboot"]
+                         + [f"STIG · {label}" for label, *_rest in seed.STIG_SYSTEMS] + ["Examples"])
+        self.assertEqual(seed.VIEWS[0], ("Checks", ["Ping", "Health report"]))
+        self.assertEqual(seed.VIEWS[1], ("Baseline", ["Baseline preview", "Baseline apply"]))
+        self.assertEqual(seed.VIEWS[3], ("Reboot", ["Reboot one target"]))
+        self.assertEqual(seed.VIEWS[-1], ("Examples", ["Users", "Webserver"]))
         positions = {title: body["position"] for title, body in plan["views"].items()}
         self.assertEqual(max(positions, key=positions.get), "Examples")
         # Semaphore's own All tab has position 0; a seeded tab there would share its place.

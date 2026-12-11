@@ -307,11 +307,12 @@ commit is needed for a new job to read the installed file.
 
 ## Do: run Ping and Baseline preview
 
-**Where: Semaphore, the Baseline tab of the Ansible Automation project.** Start a
+**Where: Semaphore, Task Templates in the Ansible Automation project.** Start a
 template with its run (▶) button, then **Run** in the dialog. Both templates
 run on every host in the `lab` group, the new one included.
 
-1. Run **Ping**. It needs no sudo, so it works before the previous step. Each
+1. Run **Checks → Ping**. [Older layouts](task-tabs.md) also list it under **All**.
+   It needs no sudo, so it works before the previous step. Each
    host reports what answered:
 
    ```text
@@ -320,14 +321,14 @@ run on every host in the `lab` group, the new one included.
 
    The recap shows `failed=0` and `unreachable=0` for every host. The task log
    has no Git clone step, and its paths are under `/opt/ansible-lab`.
-2. Run **Baseline preview**. It runs in check mode with diff, so it changes
+2. Run **Baseline → Baseline preview**. It runs in check mode with diff, so it changes
    nothing. Read every predicted change: a banner in `/etc/motd`, and the time
    service `chrony`. On a first run it also says
    `CHECK MODE: chrony is not installed yet`, because a preview cannot start a
    service whose package is not installed yet. The recap shows `failed=0`.
    Success here proves the sudo password.
 
-**Then the Operations tab.** Run **Health report**, the next thing to run on
+**Return to Checks.** Run **Health report**, the next thing to run on
 a new target and at the start of any later session. It reads each host in
 `lab` without sudo, changes nothing, and ends with one line per host:
 

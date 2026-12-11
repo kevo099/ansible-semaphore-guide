@@ -14,6 +14,9 @@ second time, so use [`controller/update-controller.sh`](../controller/update-con
 instead of installing again. It works the same on Ubuntu and Enterprise Linux
 controllers, including the SELinux labels of the files it writes.
 
+For a menu change alone, [organize the Task Templates tabs](task-tabs.md#organize-an-existing-project).
+This works independently of a playbook or runtime update.
+
 The whole upgrade is at most four steps, each described below. A controller
 installed from `v1.8.0` or later needs only the first two.
 
@@ -211,7 +214,7 @@ of those names it leaves, and updates everything else.
 
 ## The Operations tab
 
-A controller installed before the **Operations** tab existed gets it from the
+A controller with the older tab layout installed before **Operations** existed gets it from the
 update: `--apply` adds the tab after your existing tabs, with its two
 templates, **Health report** and **Reboot one target**, and copies their
 playbooks, `playbooks/operations/report.yml` and `playbooks/operations/reboot.yml`, into the lab
@@ -437,8 +440,8 @@ before.
 
 The update ends with `Updated to RELEASE_TAG. The readiness check passed.`, or
 with the readiness checks that already failed before it. The **Task Templates**
-page shows the tabs **Baseline**, **Patching**, one **STIG ·** tab per system,
-**Operations** and **Examples** beside **All**, and **Ping** still succeeds. After
+page keeps your existing layout. Check that **Ping** succeeds under **All**.
+[Find the jobs by tab](task-tabs.md) if you organized the project. After
 `update-runtime.sh --apply`, `/opt/ansible-venv/bin/ansible --version` names
 the pinned ansible-core, and its plan reports nothing to do. On a controller updated from
 `v1.6.x`, the old **STIG** tab stays until you remove it; older controllers

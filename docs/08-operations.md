@@ -19,10 +19,9 @@ maintenance effects, and verify the result beyond the job's exit status.
 6. Finish jobs before stopping guests. Stop targets first, then the controller,
    using graceful shutdown rather than a forced power cut.
 
-The seeded **Operations** tab holds two templates for this routine:
-**Health report**, a read-only check of every lab host to run at the start
-of a session, and **Reboot one target**, which restarts exactly one host after
-an explicit choice in its Run dialog. [The runbooks](runbooks.md) show how to
+Use [**Checks → Health report**](task-tabs.md) to check every lab host at
+the start of a session. **Reboot → Reboot one target** restarts exactly one
+host after an explicit choice in its Run dialog. [The runbooks](runbooks.md) show how to
 run and read them, with the other day-to-day tasks: onboarding, retiring a
 target and changing the sudo password.
 

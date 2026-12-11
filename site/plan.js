@@ -360,7 +360,7 @@ runcmd:
       ],
       list: [],
       commands: [{ label: '', code: 'sudo cat /etc/semaphore/initial-admin-password' }],
-      expect: 'The project Ansible Automation, with the tabs Baseline, Patching, four STIG tabs, Operations and Examples.',
+      expect: 'Open Task Templates in Ansible Automation. All lists every job. The new layout puts Checks, Baseline, Patching and Reboot first.',
       note: '', links: []
     });
     steps.push({
@@ -370,7 +370,7 @@ runcmd:
         'ADMIN@MACHINE_ADDRESS is the administrator and the address of a Linux machine the controller can reach over ' +
         'SSH. The first command asks for your sudo password, for one shared sudo password that the automation account ' +
         'gets on your machines, and shows the machine\'s host key for you to compare. The second gives Semaphore that ' +
-        'shared password. Then run Ping on the Baseline tab.'
+        'shared password. Then run Ping under Checks. On an older release, find Ping under All.'
       ],
       list: [],
       commands: [{ label: '', code: 'cd ~/ansible-semaphore-guide\nbash controller/onboard-target.sh ADMIN@MACHINE_ADDRESS\nsudo python3.12 controller/lab-sudo.py' }],

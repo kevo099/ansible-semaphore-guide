@@ -211,13 +211,9 @@ does not list those fields.
 Templates**, select the pencil next to **All**, add a tab such as `Baseline` or
 `Patching`, and save; then open each template and choose its tab in the
 **View** field. A tab only changes how the list is shown: a template's limit,
-variables and access stay the same. Tabs cannot be nested, so the seeded
-controllers create one tab per feature: **Baseline** and **Patching**, one
-flat tab per STIG system and version, such as **STIG · RHEL 9** and
-**STIG · Ubuntu 24.04**, **Operations**, with **Health report** and **Reboot
-one target**, and **Examples**, with **Users** and **Webserver**. They start
-each STIG template's name with its system, so the **All** tab still shows
-which system each one is for.
+variables and access stay the same. The installers put **Checks**, **Baseline**, **Patching**
+and **Reboot** first, followed by four STIG tabs by system and then **Examples**.
+**All** includes every template. [See the complete layout and adopt it on an existing controller](task-tabs.md).
 
 ## Step 7: qualify a complete job
 

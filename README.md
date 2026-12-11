@@ -57,7 +57,7 @@ flowchart LR
 | Stage | Do | Where it runs | You end with |
 | --- | --- | --- | --- |
 | 0 | [Plan the lab and create the controller VM](docs/stage-0-plan.md) | Your hypervisor or cloud | One clean VM for the controller, and a private worksheet for the values the next stages produce. |
-| 1 | [Install the controller](docs/stage-1-controller.md) | The controller VM | Semaphore with 24 templates on eight tabs, the lab folder, and the service key that targets will trust, with a copy in your home folder. One installer for Ubuntu 24.04, one for RHEL, AlmaLinux or Rocky Linux 9.4 or later. |
+| 1 | [Install the controller](docs/stage-1-controller.md) | The controller VM | Semaphore with 24 templates on [nine feature tabs](docs/task-tabs.md), the lab folder, and the service key that targets will trust, with a copy in your home folder. One installer for Ubuntu 24.04, one for RHEL, AlmaLinux or Rocky Linux 9.4 or later. |
 | 2 | [Onboard a machine that already exists](docs/stage-2-existing-machines.md) | The controller, over SSH to the machine | One command, [`onboard-target.sh`](controller/onboard-target.sh), runs [`onboard-linux.sh`](onboard/existing/onboard-linux.sh) on the machine and adds it to the inventory. By hand, at the console or with Ansible, the script gives four lines of data for the controller instead. |
 | 3 | [Pre-deploy new VMs with cloud-init](docs/stage-3-new-vms-cloud-init.md) | The new VM, at its first boot | The same account, made by [`cloud-init.yaml`](onboard/new-vm/cloud-init.yaml) before you ever log in, optionally with its sudo password set, and the same four lines. |
 | 4 | [Add the target and run the first job](docs/stage-4-add-target-first-job.md) | The controller, then Semaphore | The target in the inventory with its verified host key, the sudo password in Semaphore through [`lab-sudo.py`](controller/lab-sudo.py), and **Ping** and **Baseline preview** green for it. |
@@ -65,6 +65,8 @@ flowchart LR
 Stages 2 and 3 are alternatives, chosen per machine; do either once for each
 machine, then Stage 4. [The whole path as one flowchart](docs/ONBOARDING.md)
 shows every branch with the file for each step.
+
+Already have a controller? [Preview and organize the Task Templates tabs](docs/task-tabs.md#organize-an-existing-project) without a reinstall.
 
 ### The short path
 
@@ -83,7 +85,7 @@ sudo python3.12 controller/lab-sudo.py
 ```
 
 Then [open Semaphore](docs/stage-1-controller.md#do-open-semaphore) and run
-**Ping** and **Baseline preview** on the **Baseline** tab. The fifth command
+**Checks → Ping**, then **Baseline → Baseline preview**. The fifth command
 needs SSH from the controller to the machine as its administrator. For **one
 new VM** instead, the last two commands become these three:
 fill the cloud-init file with the sudo password's hash; give the file to the
@@ -209,7 +211,7 @@ The lesson and operations playbooks:
 | [`playbooks/examples/users.yml`](playbooks/examples/users.yml) | Creates reserved, ordinary example accounts. |
 | [`playbooks/examples/webserver.yml`](playbooks/examples/webserver.yml) | Deploys a templated nginx page on target loopback port 8080. |
 | [`playbooks/patching/patch.yml`](playbooks/patching/patch.yml) | Updates one target at a time; reboot defaults to disabled. |
-| [`playbooks/operations/report.yml`](playbooks/operations/report.yml) | Reports each host's health without sudo and changes nothing: the **Health report** template on the **Operations** tab. |
+| [`playbooks/operations/report.yml`](playbooks/operations/report.yml) | Reports each host's health without sudo and changes nothing: the **Health report** template on the **Checks** tab. |
 | [`playbooks/operations/reboot.yml`](playbooks/operations/reboot.yml) | Reboots exactly one target per run after an explicit acknowledgement, and shows its boot before and after: **Reboot one target**. |
 | [`playbooks/stig/audit.yml`](playbooks/stig/audit.yml) | Scans each selected target with the OS vendor's STIG content and fetches the report, names the STIG release it measured and lists the open rules by DISA category; changes no policy. |
 | [`playbooks/stig/apply.yml`](playbooks/stig/apply.yml) | Applies the vendor's own STIG remediation to exactly one target per run after an explicit recovery-point approval, with before and after scans. Both STIG playbooks leave out the rules of an [exceptions file](docs/09-security-benchmarks.md#leave-out-rules-you-have-an-accepted-exception-for). |

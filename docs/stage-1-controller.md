@@ -183,8 +183,8 @@ use `DIR` wherever that path appears, and pass the same `--lab-dir DIR` to
 | Application | Semaphore Community 2.19.12, checksum-verified, `127.0.0.1:3000`, hardened `semaphore.service` run by the unprivileged `semaphore` account |
 | Secrets | In `/etc/semaphore` (0750, root and the `semaphore` group): `config.json` (0640, readable by the service), the initial admin password and the `svc_ansible` RSA 4096 private key (both root-only), the service key `svc_ansible.pub` (0644), an empty `known_hosts` that `add-target.sh` fills, and `gitconfig`, which lets the service read the lab folder's Git history. No value is printed. |
 | Lab folder | `/opt/ansible-lab`, owned by the editor and readable by the service: `ansible.cfg`, the playbooks, each in the folder of its feature under `playbooks/` (`baseline/`, `patching/`, `operations/`, `stig/` and `examples/`) with the tasks and names they share in `tasks/` and `vars/`, one STIG audit and apply playbook per system and version under `playbooks/stig/` (`rhel/9`, `almalinux/9`, `rocky/9`, `ubuntu/24.04`), a folder `playbooks/site/` for playbooks of your own, the report summarizer `scripts/summarize_xccdf.py`, an empty `inventories/lab.ini`, a `content/` folder with the same per-system subfolders for SCAP files you supply, and a local Git history whose `.gitignore` keeps `inventories/`, `host_vars/` and `group_vars/` untracked |
-| Semaphore objects | Project **Ansible Automation**; keys **None** and **Target SSH key**; repository **Local playbooks**; inventory **Inventory file**; variable groups **Defaults**, **Allow required reboot**, **DISA SCAP file · RHEL 9** and **DISA SCAP file · Ubuntu 24.04**; eight template tabs, **Baseline**, **Patching**, **STIG · RHEL 9**, **STIG · AlmaLinux 9**, **STIG · Rocky Linux 9**, **STIG · Ubuntu 24.04**, **Operations** and **Examples** |
-| 24 task templates | **Baseline:** Ping; Baseline preview; Baseline apply. **Patching:** Patch preview; Patch, no reboot; Patch, allow required reboot. **Each STIG tab**, with names that start with the system, such as **RHEL 9 · STIG audit**: STIG audit; STIG apply (approval required); STIG apply, allow required reboot; and on the RHEL 9 and Ubuntu 24.04 tabs, STIG audit, DISA SCAP file. **Operations:** Health report; Reboot one target. **Examples:** Users; Webserver |
+| Semaphore objects | Project **Ansible Automation**; keys **None** and **Target SSH key**; repository **Local playbooks**; inventory **Inventory file**; variable groups **Defaults**, **Allow required reboot**, **DISA SCAP file · RHEL 9** and **DISA SCAP file · Ubuntu 24.04**; nine feature tabs, **Checks**, **Baseline**, **Patching**, **Reboot**, **STIG · RHEL 9**, **STIG · AlmaLinux 9**, **STIG · Rocky Linux 9**, **STIG · Ubuntu 24.04** and **Examples** |
+| 24 task templates | **Checks** holds Ping and Health report. **Baseline** holds Baseline preview and Baseline apply. **Patching:** Patch preview; Patch, no reboot; Patch, allow required reboot. **Each STIG tab**, with names that start with the system, such as **RHEL 9 · STIG audit**: STIG audit; STIG apply (approval required); STIG apply, allow required reboot; and on the RHEL 9 and Ubuntu 24.04 tabs, STIG audit, DISA SCAP file. **Reboot** holds Reboot one target. **Examples:** Users; Webserver |
 | Key copy | `~/svc_ansible.pub` in the editor's home folder: a copy of the service key, owned by the editor, for the onboarding steps |
 
 Every lesson template, and **Health report**, sets its **Ansible options →
@@ -254,7 +254,7 @@ with three parts. First, the readiness report from `check-controller.py`:
 ```
 
 Second, the seeding summary: the project **Ansible Automation** and its ID, the
-repository path, the inventory file, the eight template tabs and 24
+repository path, the inventory file, the nine feature tabs and 24
 template names with their IDs:
 
 ```text
@@ -373,9 +373,9 @@ tool will ask for the new password later, as
 
 **Check:** the **Ansible Automation** project is present with the objects listed
 in [what the installer creates](#what-the-installer-creates), the **Task
-Templates** page shows the **Baseline**, **Patching**, four **STIG ·**,
-**Operations** and **Examples** tabs, the **Operations** tab holds **Health report** and
-**Reboot one target**, and the Key Store shows the SSH key **Target SSH key** by name only. Log
+Templates** page shows [the nine feature tabs](task-tabs.md) beside **All**,
+and the Key Store shows the SSH key **Target SSH key** by name only.
+**Checks** holds **Ping** and **Health report**. **Reboot** holds **Reboot one target**. Log
 out and back in with the new password.
 
 ## Do: save the service key
