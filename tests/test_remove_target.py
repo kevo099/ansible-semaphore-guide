@@ -128,7 +128,8 @@ class RemoveTargetTests(unittest.TestCase):
         owner = self.inventories.owner()
         calls = [line.split() for line in self.owner_calls.read_text().splitlines()]
         self.assertEqual({user for user, _ in calls}, {owner})
-        self.assertEqual([command for _, command in calls], ["mktemp", "sh", "chgrp", "chmod", "cp", "mv"])
+        self.assertEqual([command for _, command in calls],
+                         ["sha256sum", "mktemp", "sh", "chgrp", "chmod", "sha256sum", "cp", "sha256sum", "mv"])
         # Nothing else in the script creates, copies, moves or removes a file of that folder.
         script = SCRIPT.read_text()
         for line in script.splitlines():
@@ -332,6 +333,16 @@ class RemoveTargetTests(unittest.TestCase):
         self.assertUnchanged(result, 1)
         after = os.stat(self.known_hosts)
         self.assertEqual((after.st_ino, stat.S_IMODE(after.st_mode)), (before.st_ino, 0o640))
+
+    def test_concurrent_edits_survive_removal_and_cancel_the_other_replacement(self):
+        for target in (self.inventory, self.known_hosts):
+            with self.subTest(target=target.name):
+                before = self.state()
+                self.stub("cp", f'{shutil.which("cp")} "$@" || exit 1\necho "# edited" >> "$EDIT_FILE"')
+                result = self.remove(EDIT_FILE=str(target))
+                self.assertIn("changed during removal", result.stdout)
+                self.assertUnchanged(result, 1, tuple(text + ("# edited\n" if p == target else "")
+                                                      for text, p in zip(before, (self.inventory, self.known_hosts))))
 
     def test_a_failure_before_any_replacement_changes_nothing(self):
         for tool in ("chown", "cp", "ln"):

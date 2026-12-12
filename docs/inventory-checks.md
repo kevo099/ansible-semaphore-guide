@@ -14,7 +14,9 @@ sudo python3.12 -I controller/check-inventory.py --expect lab-ubuntu --expect la
 ```
 
 To check an expected address, use `--expect lab-ubuntu=ubuntu.example.test`.
-With no expected names, the check expects every member of `lab`. Pass the same
+With no expected names, the check expects every member of `lab`. The check
+reports how many hosts are outside the group and checks retained ports and
+transports even when no address was supplied. Pass the same
 `--lab-dir` used during installation. Use `--project-id` for a renamed project.
 The installation can start with an empty inventory. A job that targets `lab`
 must select at least one machine.
@@ -31,6 +33,14 @@ must select at least one machine.
 The checker uses the installer's loopback API client and its initial login or
 `SEMAPHORE_API_TOKEN` if supplied to the process. A changed login can leave
 only a **local check**. Confirm the saved settings in the UI before relying on it.
+An explicit project ID or API token requires a successful Semaphore login.
+When enrollment succeeds but selection fails, the batch script prints the
+read-only command to recheck the saved hosts. Give each address only once
+per batch. Onboarding uses a private, randomly named directory under
+`/tmp` on the target. Cleanup removes only the onboarding files. If it
+stops, review the reported directory before retrying. If a manual edit
+changes the inventory or trust file during removal, inspect the latest
+copy before retrying.
 The service account runs the local list commands. The checker supports the seeded
 local Ping playbook and plain Limit names. It declines custom arguments, ambiguous
 templates and unsupported repositories. Review launch overrides and remote runners

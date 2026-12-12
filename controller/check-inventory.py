@@ -80,6 +80,8 @@ def settings(lab, project_id):
     try:
         seed.log_in(client, seed.ADMIN_LOGIN)
     except (SystemExit, OSError):
+        if project_id is not None or client.token:
+            raise SelectionError("Could not verify the requested Semaphore project or API token. Check access.") from None
         print("Local check only. Semaphore login unavailable. Verify the template in the UI or use SEMAPHORE_API_TOKEN.")
         return PING, "lab"
     try:
@@ -105,7 +107,8 @@ def service_cli(lab, program, *args):
            f"PATH={path}:/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8", "ANSIBLE_NOCOLOR=1",
            "ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED=True", "ANSIBLE_HOST_PATTERN_MISMATCH=error",
            f"{path}/{program}", "-i", INVENTORY, *args]
-    return subprocess.run(cmd, cwd=lab, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    return subprocess.run(cmd, cwd=lab, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                          env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"})
 
 
 def selected(output):
@@ -116,6 +119,13 @@ def selected(output):
     if len(hosts) != int(match[1]) or any(not NAME.fullmatch(h) for h in hosts):
         raise SelectionError("Could not verify every alias in the playbook host list.")
     return hosts
+
+
+def connection_conflict(values, name, address):
+    return (str(values.get("ansible_host", name)) != address
+            or str(values.get("ansible_ssh_host", address)) != address
+            or any(str(values.get(key, 22)) != "22" for key in ("ansible_port", "ansible_ssh_port"))
+            or values.get("ansible_connection", "ssh") not in ("ssh", "smart"))
 
 
 def check(lab, playbook, limit, expected, cli=service_cli):
@@ -137,6 +147,8 @@ def check(lab, playbook, limit, expected, cli=service_cli):
     if variables is None:
         print("Encrypted variables. Destinations unverified. Check with the job's Vault before connecting.")
     print(f"Ping selects {len(hosts)} of {len(members)} lab hosts. No connections made.")
+    if listed - members:
+        print(f"{len(listed - members)} inventory host(s) outside lab. Review [lab:children] if unexpected.")
     failed = not hosts
     for name, address in expected or [(n, None) for n in sorted(members)]:
         if name not in members:
@@ -146,12 +158,9 @@ def check(lab, playbook, limit, expected, cli=service_cli):
             reason = "excluded by the Ping Limit"
         else:
             reason = "selected"
-            if address and variables is not None:
+            if variables is not None:
                 values = variables.get(name, {})
-                if (str(values.get("ansible_host", name)) != address
-                        or str(values.get("ansible_ssh_host", address)) != address
-                        or any(str(values.get(key, 22)) != "22" for key in ("ansible_port", "ansible_ssh_port"))
-                        or values.get("ansible_connection", "ssh") not in ("ssh", "smart")):
+                if connection_conflict(values, name, address or str(values.get("ansible_host", name))):
                     reason = "connection conflict, check host_vars and group_vars"
         print(f"{name} — {reason}")
         failed |= reason != "selected"
@@ -167,6 +176,8 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run with sudo on the controller.")
+    if args.project_id is not None and args.project_id <= 0:
+        parser.error("Use a positive project ID.")
     expected = []
     for item in args.expect:
         name, _, address = item.partition("=")
