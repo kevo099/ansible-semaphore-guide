@@ -11,6 +11,10 @@ sudo password for the lab targets. Commands on the controller run as your
 administrator account in the guide's folder; add `--lab-dir DIR` where you
 installed with it.
 
+Before a rollout, [check controller readiness and the exact saved Ping
+selection](inventory-checks.md#check-readiness-before-the-first-ping) in
+one read-only command.
+
 ## Onboard one existing machine
 
 **When:** a supported Linux machine runs, and the controller can log in to it
