@@ -153,7 +153,7 @@ class PlanTests(unittest.TestCase):
                 *git, clone, enter = steps["guide"]["commands"][0]["code"].splitlines()
                 for line in git + [enter]:
                     self.assertIn(f"\n{line}\n", stage_1, line)
-                self.assertEqual(clone, "git clone --branch v1.14.1 https://github.com/kevo099/ansible-semaphore-guide.git "
+                self.assertEqual(clone, "git clone --branch v1.15.0 https://github.com/kevo099/ansible-semaphore-guide.git "
                                         "~/ansible-semaphore-guide")
                 installer = "install-controller.sh" if system == "ubuntu" else "install-controller-el9.sh"
                 self.assertEqual(steps["plan"]["commands"][0]["code"], f"sudo bash controller/{installer}")
@@ -259,7 +259,7 @@ class PlanTests(unittest.TestCase):
         self.assertIn("pay-as-you-go RHEL image already has working repositories", azure)
 
     def test_every_link_goes_to_a_page_and_a_heading_of_the_guide(self):
-        prefix = node("plan.REPOSITORY") + "/blob/v1.14.1/"
+        prefix = node("plan.REPOSITORY") + "/blob/v1.15.0/"
         seen = set()
         for _case, _method, steps in self.each():
             for link in (link for step in steps for link in step["links"]):
@@ -269,7 +269,7 @@ class PlanTests(unittest.TestCase):
         self.assertGreater(len(seen), 10)
         for href in sorted(seen):
             parsed = urlsplit(href)
-            page = ROOT / parsed.path.split("/blob/v1.14.1/", 1)[1]
+            page = ROOT / parsed.path.split("/blob/v1.15.0/", 1)[1]
             self.assertTrue(page.is_file(), href)
             if parsed.fragment:
                 self.assertIn(parsed.fragment, validator.headings(page.read_text()), href)
@@ -282,8 +282,8 @@ class PlanTests(unittest.TestCase):
             with self.subTest(address=value):
                 self.assertIn("address", node("plan.validate(args[0])", answers(expose="https", address=value)))
         # A release is a tag of the guide and nothing else: a path could send every link to another repository.
-        for value in ("v1.14.1 --upload-pack=x", "--upload-pack=x", "v1;id", "$(id)", "main", "feat/x", "v1.13",
-                      "v1.14.1/../../../../other/fork/blob/main", "v1.14.1/"):
+        for value in ("v1.15.0 --upload-pack=x", "--upload-pack=x", "v1;id", "$(id)", "main", "feat/x", "v1.13",
+                      "v1.15.0/../../../../other/fork/blob/main", "v1.15.0/"):
             with self.subTest(release=value):
                 self.assertIn("release", node("plan.validate(args[0])", answers(release=value)))
         self.assertEqual(node("plan.validate(args[0])", answers("azure", "rhel", "https", "controller.example.test")), {})
@@ -332,12 +332,12 @@ class PlanTests(unittest.TestCase):
         encoded = node("plan.encode(args[0])", case)
         self.assertEqual(encoded, "platform=azure&system=rocky&admin=ada&expose=https&address=controller.example.test")
         decoded = node("plan.decode(args[0])", "#" + encoded + "&view=steps&other=1")
-        self.assertEqual(decoded, dict(case, release="v1.14.1"))
+        self.assertEqual(decoded, dict(case, release="v1.15.0"))
         # A name without a value is no value: "#admin" must not make an administrator called admin.
         self.assertEqual(node("plan.decode(args[0])", "#admin&system&view=steps")["admin"], "")
         # Unknown choices fall back to the defaults, and a broken escape is ignored.
         self.assertEqual(node("plan.decode(args[0])", "#platform=nowhere&system=plan9&expose=ftp&admin=%E0%A4%A"),
-                         dict(platform="proxmox", system="ubuntu", admin="", expose="tunnel", address="", release="v1.14.1"))
+                         dict(platform="proxmox", system="ubuntu", admin="", expose="tunnel", address="", release="v1.15.0"))
 
 
 class PageSourceTests(unittest.TestCase):
