@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("check_inventory", ROOT / "controller/check-inventory.py")
@@ -55,6 +55,32 @@ class CheckInventoryTests(unittest.TestCase):
         self.template["environment_ids"] = [5]
         with self.assertRaisesRegex(checker.SelectionError, "overrides"):
             checker.ping_settings(self.client, 1, self.lab)
+
+    def test_explicit_project_and_token_cannot_fall_back_to_a_local_check(self):
+        seed = Mock()
+        seed.log_in.side_effect = SystemExit("not authorized")
+        with patch.object(checker.importlib.util, "module_from_spec", return_value=seed), \
+                patch.object(checker.importlib.util, "spec_from_file_location", return_value=Mock()):
+            seed.Client.return_value.token = None
+            with self.assertRaisesRegex(checker.SelectionError, "requested Semaphore"):
+                checker.settings(self.lab, 3)
+            seed.Client.return_value.token = "test"
+            with self.assertRaisesRegex(checker.SelectionError, "requested Semaphore"):
+                checker.settings(self.lab, None)
+
+    def test_inventory_process_does_not_inherit_the_semaphore_token(self):
+        with patch.dict(os.environ, {"SEMAPHORE_API_TOKEN": "test-value"}), patch.object(subprocess, "run") as run:
+            checker.service_cli(self.lab, "ansible-inventory", "--list")
+            self.assertNotIn("SEMAPHORE_API_TOKEN", run.call_args.kwargs["env"])
+            self.assertNotIn("test-value", str(run.call_args.args))
+
+    def test_alias_only_check_reports_port_conflicts_and_disconnected_groups(self):
+        (self.lab / checker.INVENTORY).write_text("[lab]\nold ansible_port=2222\n[other]\nextra\n")
+        with patch("builtins.print") as say:
+            with self.assertRaises(checker.SelectionError):
+                checker.check(self.lab, checker.PING, "lab", [], cli=self.cli)
+            self.assertIn("1 inventory host(s) outside lab", str(say.call_args_list))
+            self.assertIn("connection conflict", str(say.call_args_list))
 
     def test_existing_and_new_then_filtered_and_stale(self):
         expected = [("new", "new.example.test"), ("old", None)]

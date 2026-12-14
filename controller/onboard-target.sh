@@ -62,12 +62,19 @@ done
 [[ ${#targets[@]} -gt 0 ]] || { usage; exit 2; }
 [[ -z $name || ${#targets[@]} -eq 1 ]] || { echo '--name names one machine; give one ADMIN@ADDRESS with it.'; exit 2; }
 [[ -z $name || $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo 'The name must be a plain hostname-like token.'; exit 2; }
+declare -A destinations=()
 for target in "${targets[@]}"; do
   # These end up in ssh's and add-target.sh's arguments: plain tokens only.
   [[ $target =~ ^[A-Za-z_][A-Za-z0-9_.-]*@[A-Za-z0-9:][A-Za-z0-9.:-]*$ ]] ||
     { echo "Give each machine as ADMIN@ADDRESS, the administrator's login and an IP address or DNS name: $target"; exit 2; }
   [[ ${target%%@*} != svc_ansible ]] ||
     { echo 'Log in as the machine'"'"'s administrator, not as svc_ansible, the account this prepares.'; exit 2; }
+  address=${target#*@}
+  if [[ -n ${destinations[${address,,}]:-} ]]; then
+    echo "Repeated address $address in this batch. Give each destination once. Nothing was changed."
+    exit 2
+  fi
+  destinations[${address,,}]=yes
 done
 [[ $(id -u) != 0 ]] || stop 'Run it as your administrator account, without sudo: it uses your SSH keys and known hosts, and asks for sudo where it needs it.'
 [[ -f $onboard_script ]] || stop "Missing $onboard_script; run this from a complete copy of the guide."
@@ -141,31 +148,36 @@ for target in "${targets[@]}"; do
   # One connection for the three steps, so a password login is typed once. The
   # folder's name is the machine's answer: accept only what mktemp prints.
   # sh -c, because an administrator's login shell need not be a POSIX shell.
-  remote_dir=$(ssh "${ssh_options[@]}" "$target" "sh -c 'umask 077 && mktemp -d'") || { echo "Could not log in to $target."; failed+=("$target"); continue; }
+  remote_dir=$(ssh "${ssh_options[@]}" "$target" "sh -c 'umask 077 && mktemp -d /tmp/ansible-onboard.XXXXXXXXXX'") || { echo "Could not log in to $target."; failed+=("$target"); continue; }
   masters+=("$target")
   remote_dir=${remote_dir%$'\r'}
-  if ! [[ $remote_dir =~ ^/[A-Za-z0-9._/-]+$ ]]; then
-    echo "$target answered with something other than a folder name; nothing was changed there."
+  if ! [[ $remote_dir =~ ^/tmp/ansible-onboard\.[A-Za-z0-9]{10}$ ]]; then
+    echo "$target did not return the expected temporary folder name. No files copied."
     failed+=("$target"); continue
   fi
+  # Only remove onboarding files. Leave unexpected files and links to other folders alone.
+  remote_cleanup="if [ -L $remote_dir ]; then exit 1; elif [ -d $remote_dir ]; then cd $remote_dir"
+  remote_cleanup+=" && rm -f -- sudo-password.hash svc_ansible.pub onboard-linux.sh"
+  remote_cleanup+=" && cd / && rmdir -- $remote_dir; fi"
+  retry_cleanup="sh -c '$remote_cleanup'"
   # scp splits its destination at the first colon: an IPv6 address goes in brackets.
   copy_to=$target
   [[ $address != *:* ]] || copy_to="${target%%@*}@[$address]"
   if ! scp -q -o ControlPath="$work/%C" "${files[@]}" "$copy_to:$remote_dir/"; then
     echo "Could not copy the script to $target."
-    ssh "${ssh_options[@]}" "$target" "sh -c 'rm -rf -- $remote_dir'" || true
+    ssh -o BatchMode=yes "${ssh_options[@]}" "$target" "$retry_cleanup" || echo "Check $remote_dir on $target."
     failed+=("$target"); continue
   fi
   # The script runs in its folder, so the options name the files without a path.
   # SSH_CONNECTION starts with this controller's address as the machine sees it.
-  # The folder, which holds the password's hash, goes on every way out: when the
-  # script ends, on Ctrl-C at the machine's sudo prompt, and when the connection drops.
-  remote_command="sh -c 'cleanup() { cd / && rm -rf -- $remote_dir; }; trap \"cleanup; exit 130\" HUP INT TERM; cd $remote_dir && sudo bash onboard-linux.sh ${script_options[*]} --controller-address \"\${SSH_CONNECTION%% *}\"; status=\$?; cleanup; exit \$status'"
+  # Clean up on script exit, Ctrl-C at the sudo prompt and connection loss.
+  # A cleanup failure also stops enrollment so an administrator can review it.
+  remote_command="sh -c 'cleanup() { $remote_cleanup; }; trap \"cleanup; exit 130\" HUP INT TERM; [ ! -L $remote_dir ] && cd $remote_dir && sudo bash onboard-linux.sh ${script_options[*]} --controller-address \"\${SSH_CONNECTION%% *}\"; status=\$?; cleanup || exit 1; exit \$status'"
   # -t gives sudo on the machine a terminal for its own password prompt.
   if ! ssh -t "${ssh_options[@]}" "$target" "$remote_command" | tee "$work/output"; then
     echo "The script did not finish on $target; its last line above says why."
     # Once more over the connection that is still open, in case the shell there was killed.
-    ssh -o BatchMode=yes "${ssh_options[@]}" "$target" "sh -c 'rm -rf -- $remote_dir'" 2>/dev/null || true
+    ssh -o BatchMode=yes "${ssh_options[@]}" "$target" "$retry_cleanup" 2>/dev/null || echo "Check $remote_dir on $target."
     failed+=("$target"); continue
   fi
   tr -d '\r' < "$work/output" > "$work/output.clean"
@@ -186,6 +198,7 @@ for target in "${targets[@]}"; do
   echo
   echo "Nothing to paste: this command passes those lines on. Adding $address on this controller, which needs sudo here:"
   # add-target.sh's closing hint is for a run by hand; this command ends with its own.
+  # shellcheck disable=SC2024  # the administrator reads their own private file into sudo
   if sudo bash "$here/add-target.sh" "${add_options[@]}" < "$work/lines" | tee "$work/enrollment" | sed -e '/^Enrollment /d' -e '/^Next: run the Ping template/,$d'; then
     enrollment=$(grep -E '^Enrollment (added|existing) [A-Za-z0-9][A-Za-z0-9._-]*$' "$work/enrollment" || true)
     if [[ -z $enrollment || $enrollment == *$'\n'* ]]; then
@@ -213,10 +226,16 @@ selection=0
 if [[ ${#expected[@]} -gt 0 ]]; then
   sudo python3.12 -I "$here/check-inventory.py" --lab-dir "${lab_dir:-/opt/ansible-lab}" "${expected[@]}" || selection=1
 fi
+if [[ $selection != 0 ]]; then
+  echo 'Inventory and trust saved for the enrolled machines. Correct the Ping selection before running jobs.' >&2
+  printf 'Recheck without repeating onboarding\n  sudo python3.12 -I %q --lab-dir %q' "$here/check-inventory.py" "${lab_dir:-/opt/ansible-lab}" >&2
+  printf ' %q' "${expected[@]}" >&2
+  printf '\n' >&2
+fi
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "Not finished: ${failed[*]}"
   exit 1
 fi
-[[ $selection == 0 ]] || stop 'Inventory and trust saved. Correct the Ping selection before running jobs.'
+[[ $selection == 0 ]] || exit 1
 echo 'Next: give Semaphore the sudo password once, sudo python3.12 controller/lab-sudo.py,'
 echo 'then run the Ping and Baseline preview templates.'

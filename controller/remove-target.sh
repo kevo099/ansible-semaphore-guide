@@ -83,9 +83,18 @@ if [[ $lab_owner == UNKNOWN || $(stat -c %U -- "$inventory") != "$lab_owner" ]];
 fi
 in_lab() { if [[ $lab_owner == root ]]; then "$@"; else runuser -u "$lab_owner" -- "$@"; fi; }
 
+# Editors do not take the helpers' locks. Never apply an old line number after a manual edit.
+original_inventory=$(in_lab sha256sum -- "$inventory")
+original_trust=$(sha256sum -- "$known_hosts")
+verify_inventory() {
+  [[ ! -L $inventory && $(in_lab sha256sum -- "$inventory") == "$original_inventory" ]] ||
+    { echo 'Inventory changed during removal. Review the latest file and retry.'; exit 1; }
+}
+
 # Read sections as Ansible does: [NAME], [NAME:vars] and [NAME:children] headers, with
 # surrounding spaces allowed. A line under :children names a group, and one under :vars
 # a variable; only lines under the other sections are hosts.
+# shellcheck disable=SC2016  # awk interprets the fields
 sections='
   match($0, /^[[:space:]]*\[[^]]+\]/) {
     header = substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*\[/, "", header); sub(/\]$/, "", header)
@@ -217,18 +226,22 @@ if [[ ${#key_lines[@]} -gt 0 ]]; then
     echo "The new known-hosts file still holds a key for $address; nothing changed."; exit 1
   fi
 fi
-[[ ! -e "$backup" ]] || { echo "$backup exists already; run this again in a second. Nothing changed."; exit 1; }
+verify_inventory
+[[ ! -e "$backup" && ! -L "$backup" ]] || { echo "$backup exists already; run this again in a second. Nothing changed."; exit 1; }
 in_lab cp -p -- "$inventory" "$backup" || { echo "Could not keep a copy of $inventory; nothing changed."; exit 1; }
 state=copied
 # known-hosts first: should the run be killed between the two replacements, the line
 # is still there and running this again finishes the job.
 if [[ -n $new_known_hosts ]]; then
+  [[ ! -L $known_hosts && $(sha256sum -- "$known_hosts") == "$original_trust" ]] ||
+    { echo 'SSH trust changed during removal. Review the latest file and retry.'; exit 1; }
   # A second name for the current file, to put it back exactly as it was.
   ln -- "$known_hosts" "$saved_known_hosts" || { echo "Could not keep $known_hosts aside; nothing changed."; exit 1; }
   state=linked
   mv -f -- "$new_known_hosts" "$known_hosts" || { echo "Could not replace $known_hosts; nothing changed."; exit 1; }
   new_known_hosts='' state=key-removed
 fi
+verify_inventory
 if ! in_lab mv -f -- "$new_inventory" "$inventory"; then
   # finish puts known-hosts back, and says so.
   if [[ $state == copied ]]; then echo "Could not replace $inventory; nothing changed."; else echo "Could not replace $inventory."; fi

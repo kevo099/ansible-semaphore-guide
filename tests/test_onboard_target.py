@@ -39,12 +39,13 @@ esac
 case "$command" in
   *"mktemp -d"*)
     [ -z "${FAKE_LOGIN_FAILS:-}" ] || exit 255
-    if [ -n "${FAKE_REMOTE_DIR:-}" ]; then printf '%s\r\n' "$FAKE_REMOTE_DIR"; else mkdir -p "$FAKE_LOG/remote" && printf '%s\r\n' "$FAKE_LOG/remote"; fi ;;
-  *onboard-linux.sh*)
+    [[ "$command" == *"mktemp -d /tmp/ansible-onboard.XXXXXXXXXX"* ]] || exit 2
+    if [ -n "${FAKE_REMOTE_DIR:-}" ]; then printf '%s\r\n' "$FAKE_REMOTE_DIR"; else mkdir -p "$FAKE_LOG/remote" && printf '%s\r\n' /tmp/ansible-onboard.aB01234567; fi ;;
+  *"sudo bash onboard-linux.sh"*)
     printf '%s' "$FAKE_REPORT"
     printf 'RESULT: %s\r\n' "${FAKE_RESULT:-OK}"
     [ "${FAKE_RESULT:-OK}" = OK ] || exit 1 ;;
-  *"rm -rf"*) exit 0 ;;
+  *"rm -rf"*) exit 2 ;;
   *) exit 0 ;;
 esac
 '''
@@ -53,7 +54,8 @@ FAKE_SCP = r'''#!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_LOG/scp"
 [ -z "${FAKE_SCP_FAILS:-}" ] || exit 1
 destination=${!#}
-directory=${destination##*:}
+[[ "$destination" == *":/tmp/ansible-onboard.aB01234567/" ]] || exit 2
+directory="$FAKE_LOG/remote"
 for argument in "$@"; do
   [ -f "$argument" ] && cp -p -- "$argument" "$directory" || true
 done
@@ -154,8 +156,10 @@ class OnboardTargetTests(unittest.TestCase):
         run = [line for line in self.logged("ssh").splitlines() if "onboard-linux.sh" in line][0]
         self.assertIn("sudo bash onboard-linux.sh --keys svc_ansible.pub --controller-address", run)
         self.assertIn('"${SSH_CONNECTION%% *}"', run)
-        self.assertRegex(run, r"sh -c 'cleanup\(\) \{ cd / && rm -rf -- \S+/remote; \}; trap \"cleanup; exit 130\" HUP INT TERM; ")
-        self.assertRegex(run, r"; status=\$\?; cleanup; exit \$status'$")
+        self.assertNotIn("rm -rf", run)
+        self.assertIn("rm -f -- sudo-password.hash svc_ansible.pub onboard-linux.sh", run)
+        self.assertIn('trap "cleanup; exit 130" HUP INT TERM', run)
+        self.assertRegex(run, r"; status=\$\?; cleanup \|\| exit 1; exit \$status'$")
         self.assertIn(" -t ", " " + run)
 
     def sent_command(self):
@@ -163,7 +167,9 @@ class OnboardTargetTests(unittest.TestCase):
         status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password")
         self.assertEqual(status, 0, output)
         run = [line for line in self.logged("ssh").splitlines() if "onboard-linux.sh" in line][0]
-        return run[run.index("sh -c 'cleanup()"):]
+        # Map the simulated target's private directory into this test's temporary root.
+        command = run[run.index("sh -c 'cleanup()"):]
+        return command.replace("/tmp/ansible-onboard.aB01234567", str(self.log / "remote"))
 
     def machine(self, sudo_body):
         """A PATH whose sudo is a stand-in, and the environment sshd gives a command."""
@@ -226,18 +232,41 @@ class OnboardTargetTests(unittest.TestCase):
                         pass
                 self.assertFalse(remote.exists())
 
+    def test_replaced_remote_folder_is_neither_run_nor_cleaned_through_a_link(self):
+        command = self.sent_command()
+        remote = self.log / "remote"
+        moved = remote.rename(self.log / "preserve")
+        remote.symlink_to(moved, target_is_directory=True)
+        result = subprocess.run(["sh", "-c", command], env=self.machine('echo ran > "$SEEN"'),
+                                capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.log / "seen").exists())
+        self.assertTrue((moved / "onboard-linux.sh").exists())
+        self.assertTrue(remote.is_symlink())
+
+    def test_cleanup_keeps_unrelated_files_and_stops_enrollment(self):
+        command = self.sent_command()
+        remote = self.log / "remote"
+        (remote / "unrelated").write_text("keep")
+        (remote / "sudo-password.hash").write_text("test")
+        result = subprocess.run(["sh", "-c", command], env=self.machine("exit 0"),
+                                capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([p.name for p in remote.iterdir()], ["unrelated"])
+
     def test_a_failed_run_asks_once_more_for_the_folder_to_be_removed(self):
         status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password", FAKE_RESULT="FAILED: run as root")
         self.assertEqual(status, 1, output)
         last = self.logged("ssh").splitlines()[-2]
         self.assertIn("BatchMode=yes", last)
-        self.assertRegex(last, r"sh -c 'rm -rf -- \S+/remote'$")
+        self.assertIn("rmdir -- /tmp/ansible-onboard.aB01234567", last)
+        self.assertNotIn("rm -rf", last)
 
     def test_an_ipv6_address_is_copied_to_in_brackets(self):
         address = ":".join(("2001", "db8", "", "5"))
         status, output = self.run_wrapper(f"labadmin@{address}", "--keep-password")
         self.assertEqual(status, 0, output)
-        self.assertRegex(self.logged("scp").splitlines()[-1], rf" labadmin@\[{address}\]:\S+/remote/$")
+        self.assertRegex(self.logged("scp").splitlines()[-1], rf" labadmin@\[{address}\]:/tmp/ansible-onboard\.aB01234567/$")
         self.assertTrue((self.log / "remote" / "onboard-linux.sh").exists())
         # ssh and add-target.sh take the address as typed.
         self.assertIn(f" labadmin@{address} ", self.logged("ssh"))
@@ -258,6 +287,7 @@ class OnboardTargetTests(unittest.TestCase):
                                           FAKE_SELECTION_STATUS="1")
         self.assertEqual(status, 1, output)
         self.assertIn("Inventory and trust saved", output)
+        self.assertIn("Recheck without repeating onboarding", output)
         self.assertEqual(len(self.logged("check").splitlines()), 1)
         for address in (FIRST, SECOND):
             self.assertIn(f"--expect lab-alma={address}", self.logged("check"))
@@ -350,13 +380,14 @@ class OnboardTargetTests(unittest.TestCase):
         self.assertEqual(self.logged("sudo"), "")
 
     def test_a_folder_name_that_is_not_one_stops_before_anything_is_copied(self):
-        for answer in ("/tmp/x; touch /tmp/owned", "/tmp/a b", "$(id)", "relative/path", ""):
+        for answer in ("/tmp", "/", "/tmp/ansible-onboard.aB01234567/..", "/tmp/other",
+                       "/tmp/x; touch /tmp/owned", "/tmp/a b", "$(id)", "relative/path", ""):
             with self.subTest(answer=answer):
                 for name in ("ssh", "scp"):
                     (self.log / name).unlink(missing_ok=True)
                 status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password", FAKE_REMOTE_DIR=answer or " ")
                 self.assertEqual(status, 1, output)
-                self.assertIn("answered with something other than a folder name", output)
+                self.assertIn("did not return the expected temporary folder name", output)
                 self.assertEqual(self.logged("scp"), "")
                 self.assertNotIn("onboard-linux.sh", self.logged("ssh"))
 
@@ -378,6 +409,7 @@ class OnboardTargetTests(unittest.TestCase):
 
     def test_arguments_are_checked_before_anything_runs(self):
         cases = {
+            ("ops@lab.example.test", "admin@LAB.example.test"): "Repeated address",
             (): "Usage: bash controller/onboard-target.sh",
             (f"labadmin@{FIRST}", f"ops@{SECOND}", "--name", "one"): "--name names one machine",
             (f"labadmin@{FIRST}", "--name", "bad name"): "The name must be a plain hostname-like token.",
