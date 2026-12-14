@@ -1,5 +1,52 @@
 # Inventory checks and safe changes
 
+## Check readiness before the first Ping
+
+On a controller installed by this guide, run the following from the guide
+folder after enrollment. Replace the examples with **every host you intend
+the saved Ping template to select**. Supply an address to catch an alias
+that still points to an earlier machine.
+
+```bash
+sudo python3.12 -I controller/check-inventory.py --preflight \
+  --expect lab-ubuntu=ubuntu.example.test --expect lab-alma=alma.example.test
+```
+
+This runs the existing controller checks, reads the saved template from
+Semaphore, compares the selection with your list and looks up each destination
+in the service account's local SSH trust file. It uses the same tools as
+onboarding. It does not submit a job, connect to targets, add keys or edit
+inventory. **`--expect` never changes the template Limit.** If Ping would
+select more or fewer hosts than you named, the check fails.
+
+To check every host currently in the inventory, omit the expected list.
+This also catches hosts outside the `lab` group. It cannot detect a machine
+that never made it into the inventory unless you name it.
+
+```bash
+sudo python3.12 -I controller/check-inventory.py --preflight
+```
+
+Use `--lab-dir` or `--project-id` for a custom folder or renamed project.
+Preflight needs a working Semaphore login. It can prompt on a terminal when
+the installer password has changed. For unattended checks, use the existing
+token option below with project read access. Keep tokens out of command
+arguments and logs.
+
+Exit status zero means the checks passed for the saved defaults at that
+moment. A nonzero result needs review. Preflight expects the guide's SSH
+options and `/etc/semaphore/known_hosts`. Custom SSH options, unreadable
+Vault data, missing keys and entries marked `@cert-authority` or `@revoked`
+require manual review. Keep your site's controls in place. Never accept a replacement key
+without verifying its fingerprint at the target console.
+
+An entry in the trust file cannot prove which machine will answer. Confirm
+the actual selection and connectivity in **Checks → Ping**, then review
+**Baseline preview** for the intended scope. Custom runners, launch overrides
+and changes made after the check can change the result. The command never
+authorizes an apply. The ordinary onboarding check below still allows other
+selected hosts alongside the ones you name.
+
 ## After adding a machine
 
 Use the updated guide's controller scripts. Both a single add and a batch check the

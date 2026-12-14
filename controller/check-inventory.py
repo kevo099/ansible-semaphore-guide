@@ -12,6 +12,12 @@ import sys
 PING = "playbooks/baseline/ping.yml"
 INVENTORY = "inventories/lab.ini"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+ADDRESS = re.compile(r"[A-Za-z0-9:][A-Za-z0-9.:-]*")
+CHILD_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+KNOWN_HOSTS = "/etc/semaphore/known_hosts"
+CONFIG = Path("/etc/semaphore/config.json")
+SSH_OVERRIDES = {"ansible_ssh_args", "ansible_ssh_common_args", "ansible_ssh_extra_args",
+                 "ansible_ssh_executable", "ansible_host_key_checking", "ansible_ssh_host_key_checking"}
 
 
 class SelectionError(Exception):
@@ -24,7 +30,7 @@ def one(items, reason):
     return items[0]
 
 
-def ping_settings(client, project_id, lab):
+def ping_settings(client, project_id, lab, *, preflight=False):
     base = f"/project/{project_id}"
     templates = client.call("GET", base + "/templates") or []
     template = one([t for t in templates if t.get("name") == "Ping"],
@@ -53,6 +59,7 @@ def ping_settings(client, project_id, lab):
             env = json.loads(group.get("env") or "{}") or {}
             if (any(key in extra for key in ("ansible_host", "ansible_ssh_host", "ansible_port",
                                              "ansible_ssh_port", "ansible_connection", "ansible_ssh_common_args"))
+                    or (preflight and SSH_OVERRIDES.intersection(extra))
                     or any(key.startswith("ANSIBLE_") for key in env)):
                 raise SelectionError("Ping has connection or Ansible configuration overrides. Review its variable groups.")
     params = template.get("task_params") or {}
@@ -72,14 +79,17 @@ def ping_settings(client, project_id, lab):
     return template["playbook"], ",".join(limits)
 
 
-def settings(lab, project_id):
+def settings(lab, project_id, *, preflight=False):
     spec = importlib.util.spec_from_file_location("seeder", Path(__file__).with_name("seed-semaphore.py"))
     seed = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(seed)
     client = seed.Client(seed.API, os.environ.get("SEMAPHORE_API_TOKEN") or None)
     try:
-        seed.log_in(client, seed.ADMIN_LOGIN)
+        seed.log_in(client, seed.ADMIN_LOGIN, ask=preflight)
     except (SystemExit, OSError):
+        if preflight:
+            raise SelectionError("Preflight needs a working Semaphore login. Check access or use "
+                                 "SEMAPHORE_API_TOKEN with project read access.") from None
         if project_id is not None or client.token:
             raise SelectionError("Could not verify the requested Semaphore project or API token. Check access.") from None
         print("Local check only. Semaphore login unavailable. Verify the template in the UI or use SEMAPHORE_API_TOKEN.")
@@ -90,7 +100,7 @@ def settings(lab, project_id):
             names = (seed.PROJECT_NAME, *seed.FORMER_NAMES[seed.PROJECT_NAME])
             project_id = one([p for p in projects if p.get("name") in names],
                              "Choose the seeded project with --project-id.")["id"]
-        return ping_settings(client, int(project_id), lab)
+        return ping_settings(client, int(project_id), lab, preflight=preflight)
     except (OSError, SystemExit) as exc:
         raise SelectionError("Cannot inspect Ping. Check project permissions and the template inventory.") from exc
     finally:
@@ -101,6 +111,48 @@ def settings(lab, project_id):
                 pass
 
 
+def check_controller():
+    script = Path(__file__).resolve().with_name("check-controller.py")
+    try:
+        result = subprocess.run([sys.executable, "-I", str(script)], cwd="/", env=CHILD_ENV,
+                                capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        report = json.loads(result.stdout)
+        checks = report["checks"]
+        if (result.returncode or report["passed"] is not True or not isinstance(checks, dict)
+                or not checks or not all(value is True for value in checks.values())):
+            raise ValueError
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
+        raise SelectionError("Controller readiness failed. Run sudo python3.12 -I controller/check-controller.py "
+                             "for details.") from None
+    # Only model the guide's SSH options, with or without connection reuse.
+    env = json.loads(CONFIG.read_text())["env_vars"]
+    trust = f"-o UserKnownHostsFile={KNOWN_HOSTS} -o StrictHostKeyChecking=yes"
+    reuse = "-o ControlMaster=auto -o ControlPersist=60s "
+    if (env.get("ANSIBLE_SSH_ARGS", "").split() not in (trust.split(), (reuse + trust).split())
+            or any(key.startswith("ANSIBLE_SSH_") and key != "ANSIBLE_SSH_ARGS" for key in env)):
+        raise SelectionError("Review the controller's custom SSH settings. Preflight expects the guide's "
+                             "strict settings and /etc/semaphore/known_hosts.")
+    print("Controller readiness passed.")
+
+
+def has_host_key(address):
+    # Match hashed entries too. This only reads the local file and never accepts a key.
+    if not ADDRESS.fullmatch(address):
+        return False
+    try:
+        result = subprocess.run(["runuser", "-u", "semaphore", "--", "ssh-keygen", "-F", address,
+                                 "-l", "-E", "sha256", "-f", KNOWN_HOSTS], cwd="/", env=CHILD_ENV, timeout=10,
+                                capture_output=True, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        raise SelectionError("Could not check the Semaphore SSH host key file.") from None
+    # -F alone matches even malformed keys. With -l, markers appear in comment lines.
+    lines = [line.strip() for line in result.stdout.splitlines()]
+    if result.returncode or any(line.startswith(b"@") or
+                               (line.startswith(b"#") and line.endswith((b" REVOKED", b" CA"))) for line in lines):
+        return False
+    return any(b" SHA256:" in line for line in lines if not line.startswith(b"#"))
+
+
 def service_cli(lab, program, *args):
     path = "/opt/ansible-venv/bin"
     cmd = ["runuser", "-u", "semaphore", "--", "env", "-i", "HOME=/var/lib/semaphore",
@@ -108,7 +160,7 @@ def service_cli(lab, program, *args):
            "ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED=True", "ANSIBLE_HOST_PATTERN_MISMATCH=error",
            f"{path}/{program}", "-i", INVENTORY, *args]
     return subprocess.run(cmd, cwd=lab, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
-                          env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"})
+                          env=CHILD_ENV)
 
 
 def selected(output):
@@ -128,7 +180,7 @@ def connection_conflict(values, name, address):
             or values.get("ansible_connection", "ssh") not in ("ssh", "smart"))
 
 
-def check(lab, playbook, limit, expected, cli=service_cli):
+def check(lab, playbook, limit, expected, cli=service_cli, *, preflight=False):
     def listing(pattern):
         result = cli(lab, "ansible-playbook", playbook, "--limit", pattern, "--list-hosts")
         if result.returncode:
@@ -144,12 +196,28 @@ def check(lab, playbook, limit, expected, cli=service_cli):
     inventory = {} if data.returncode else json.loads(data.stdout)
     listed = {name for key, group in inventory.items() if key != "_meta" for name in group.get("hosts", [])}
     variables = None if data.returncode else inventory["_meta"]["hostvars"]
+    if preflight:
+        if not isinstance(variables, dict):
+            raise SelectionError("Preflight cannot verify encrypted destinations. Review the job's Vault settings.")
+        if not hosts <= members <= listed or not all(NAME.fullmatch(name) for name in listed):
+            raise SelectionError("Inconsistent inventory or unsupported alias. Check the inventory and retry.")
+        # Match lab_selection's launch guard. --list-hosts silently drops named hosts outside lab.
+        if "," in limit and (set(limit.split(",")) & listed) - hosts:
+            raise SelectionError("A named host in Limit is outside lab. Check [lab:children].")
+        if not expected:
+            expected = [(name, None) for name in sorted(listed)]
+            print("Checking the entire current inventory. Use --expect to detect missing aliases.")
     if variables is None:
         print("Encrypted variables. Destinations unverified. Check with the job's Vault before connecting.")
     print(f"Ping selects {len(hosts)} of {len(members)} lab hosts. No connections made.")
     if listed - members:
         print(f"{len(listed - members)} inventory host(s) outside lab. Review [lab:children] if unexpected.")
     failed = not hosts
+    if preflight:
+        unexpected = hosts - {name for name, _ in expected}
+        if unexpected:
+            print(f"Ping also selects {len(unexpected)} unexpected host(s). Review its Limit before running it.")
+            failed = True
     for name, address in expected or [(n, None) for n in sorted(members)]:
         if name not in members:
             reason = ("missing from inventory" if variables is not None and name not in listed
@@ -160,12 +228,21 @@ def check(lab, playbook, limit, expected, cli=service_cli):
             reason = "selected"
             if variables is not None:
                 values = variables.get(name, {})
-                if connection_conflict(values, name, address or str(values.get("ansible_host", name))):
+                destination = address or str(values.get("ansible_host", name))
+                if connection_conflict(values, name, destination):
                     reason = "connection conflict, check host_vars and group_vars"
+                elif preflight and SSH_OVERRIDES.intersection(values):
+                    reason = "custom SSH settings, review host_vars and group_vars"
+                elif preflight and not has_host_key(destination):
+                    reason = "no usable SSH host key entry, verify the fingerprint from the target console"
         print(f"{name} — {reason}")
         failed |= reason != "selected"
     if failed:
+        if preflight:
+            raise SelectionError("Preflight failed. Review the saved Ping selection and SSH settings.")
         raise SelectionError("Ping would miss an intended target or use different connection settings.")
+    if preflight:
+        print("Preflight passed for the saved Ping selection. Run Ping to test SSH and Python. Sudo is untested.")
 
 
 def main():
@@ -173,20 +250,32 @@ def main():
     parser.add_argument("--lab-dir", type=Path, default=Path("/opt/ansible-lab"))
     parser.add_argument("--expect", action="append", default=[], metavar="ALIAS[=ADDRESS]")
     parser.add_argument("--project-id", type=int)
+    parser.add_argument("--preflight", action="store_true",
+                        help="require controller readiness, an authenticated Ping selection matching exactly "
+                             "the --expect aliases (default: the entire inventory), and recorded SSH host keys")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run with sudo on the controller.")
     if args.project_id is not None and args.project_id <= 0:
         parser.error("Use a positive project ID.")
     expected = []
+    names = set()
     for item in args.expect:
-        name, _, address = item.partition("=")
-        if not NAME.fullmatch(name) or (address and not re.fullmatch(r"[A-Za-z0-9:][A-Za-z0-9.:-]*", address)):
+        name, separator, address = item.partition("=")
+        if not NAME.fullmatch(name) or (address and not ADDRESS.fullmatch(address)):
             parser.error("Use --expect ALIAS or --expect ALIAS=ADDRESS.")
+        if args.preflight and separator and not address:
+            parser.error("Give an address after = or use --expect ALIAS.")
+        if args.preflight and name in names:
+            parser.error("Give each --expect alias only once during preflight.")
+        names.add(name)
         expected.append((name, address or None))
     lab = args.lab_dir.absolute()
     try:
-        check(lab, *settings(lab, args.project_id), expected)
+        if args.preflight:
+            check_controller()
+        playbook, limit = settings(lab, args.project_id, preflight=args.preflight)
+        check(lab, playbook, limit, expected, preflight=args.preflight)
     except SelectionError as exc:
         raise SystemExit(str(exc)) from None
     except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError, AttributeError):
