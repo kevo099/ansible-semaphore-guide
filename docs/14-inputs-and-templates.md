@@ -31,8 +31,8 @@ The guide ships a harmless playbook for this chapter,
 It asserts that its inputs have allowed values, then prints them as markers;
 it changes nothing on the target. Point the template at a repository that
 contains it. Use the same reviewed revision as in chapter 6. The example
-is available from `v1.3.0` onward. On the seeded Enterprise
-Linux controller, copy it into the lab folder as its owner:
+is available from `v1.3.0` onward. On a controller seeded by either
+installer, copy it into the lab folder as its owner:
 
 ```bash
 mkdir -p /opt/ansible-lab/examples
