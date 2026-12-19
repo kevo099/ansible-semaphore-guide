@@ -272,13 +272,13 @@ feature is required for the main walkthrough. The optional feature chapters
 use a container runtime only for disposable practice services such as a local
 mail catcher or identity provider.
 
-The ansible-core lines have fixed support dates. 2.20 becomes security-only on
-2 November 2026 and reaches end of life in May 2027. 2.21 is the last line that
-runs on Python 3.12, the controller Python of Ubuntu 24.04 and of the EL9
-`python3.12` package; it reaches end of life in November 2027. 2.22, planned
-for November 2026, needs Python 3.13 or later on the controller. Managed nodes
-on EL9's Python 3.9 stay supported through 2.22, and 2.23 plans to drop Python
-3.9. The [release and maintenance
+The ansible-core lines have fixed support dates. 2.20 has been security-only
+since 2 November 2026 and reaches end of life in May 2027. 2.21 is the last line
+that runs on Python 3.12, the controller Python of Ubuntu 24.04 and of the EL9
+`python3.12` package; it reaches end of life in November 2027. 2.22 was released
+on 2 November 2026 and needs Python 3.13 or later on the controller. Managed
+nodes on EL9's Python 3.9 stay supported through 2.22, and 2.23 plans to drop
+Python 3.9. The [release and maintenance
 table](https://docs.ansible.com/projects/ansible/latest/reference_appendices/release_and_maintenance.html)
 has the current dates.
 
