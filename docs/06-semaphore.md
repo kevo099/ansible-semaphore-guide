@@ -31,6 +31,10 @@ are for the manual setup.
 The one-host static inventories in step 3 and the fixed limits in step 6
 each restrict a job to its original target. [Check the selection in Stage 4](stage-4-add-target-first-job.md#check-which-hosts-ping-selects).
 
+To [choose Lab, Prod or All at run time](inventory-environments.md),
+keep the installed File inventory and add a separate Ping template with
+the Inventory prompt. The controller menu moves one host at a time.
+
 ## Open your private browser connection
 
 **Where: workstation.** Keep this SSH session open:
@@ -126,7 +130,7 @@ Use **Repositories → New Repository** to add **Guide examples**:
 | Field | Value |
 | --- | --- |
 | URL or path | `https://github.com/kevo099/ansible-semaphore-guide.git` |
-| Branch / Tag | `v1.15.0`, which includes the playbook paths in step 6 |
+| Branch / Tag | `v1.16.0`, which includes the playbook paths in step 6 |
 | Access Key | `No repository credential` (or the built-in **None**) |
 
 The release tag gives the job a deliberate version of the examples. A tag

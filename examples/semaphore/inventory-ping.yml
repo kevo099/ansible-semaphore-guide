@@ -1,0 +1,47 @@
+---
+# Optional template for Semaphore's Inventory prompt. Leave Limit and sudo empty.
+- name: Check the selected inventory before connecting
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  vars:
+    inventory_lab: "{{ groups.get('lab', []) }}"
+    inventory_prod: "{{ groups.get('prod', []) }}"
+    inventory_source: "{{ ansible_inventory_sources[0] | basename }}"
+  tasks:
+    - name: Require one populated guide inventory with disjoint groups
+      ansible.builtin.assert:
+        that:
+          - ansible_inventory_sources | length == 1
+          - inventory_source in ['lab.ini', 'prod.ini', 'all']
+          - groups['all'] | length > 0
+          - inventory_lab | intersect(inventory_prod) | length == 0
+          - groups['all'] | difference(inventory_lab + inventory_prod) | length == 0
+          - inventory_source != 'lab.ini' or inventory_prod | length == 0
+          - inventory_source != 'prod.ini' or inventory_lab | length == 0
+        fail_msg: Select a populated Lab, Prod or All inventory. Check host membership before retrying.
+        quiet: true
+
+    - name: Show the actual inventory and counts
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_source }} selected {{ groups['all'] | length }} host(s).
+          Lab {{ inventory_lab | length }}, Prod {{ inventory_prod | length }}.
+
+- name: Test the selected inventory without sudo
+  hosts: all
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require the complete inventory and a verified group
+      ansible.builtin.assert:
+        that:
+          - ansible_limit | default('') | length == 0
+          - inventory_hostname in groups.get('lab', []) or inventory_hostname in groups.get('prod', [])
+        fail_msg: Leave the Limit empty on this template and select an inventory.
+        quiet: true
+
+    - name: Verify access and Python
+      ansible.builtin.ping:

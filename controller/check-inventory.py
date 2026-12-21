@@ -73,7 +73,8 @@ def ping_settings(client, project_id, lab, *, preflight=False):
         raise SelectionError("Ping has custom CLI arguments. Review them and use the template Limit field.")
     if not isinstance(limits, list) or not limits or any(not NAME.fullmatch(item) for item in limits):
         raise SelectionError("Check the Ping Limit. Automatic checking supports plain host or group names.")
-    if params.get("allow_override_limit") or template.get("allow_override_args_in_task"):
+    if (params.get("allow_override_limit") or params.get("allow_override_inventory")
+            or template.get("allow_override_args_in_task")):
         print("Launch overrides enabled. Checking the saved defaults only.")
     print(f"Ping template {int(template['id'])}, inventory {int(template['inventory_id'])}, Limit {','.join(limits)}")
     return template["playbook"], ",".join(limits)

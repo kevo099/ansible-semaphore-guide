@@ -169,6 +169,17 @@ fi
 writer=()
 if [[ $lab_owner != root ]]; then writer=(runuser -u "$lab_owner" --); fi
 
+# The inventory lock also excludes moves. Check Prod before scanning the target.
+prod=$lab_dir/inventories/prod.ini
+pending=$lab_dir/inventories/.move-pending
+if [[ -e $prod || -L $prod || -e $pending || -L $pending || -d $lab_dir/inventories/all ]]; then
+  [[ $lab_owner != root ]] || { echo "Lab and Prod inventories need a non-root editor."; exit 1; }
+  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  python=python3.12
+  command -v "$python" >/dev/null || python=python3
+  "${writer[@]}" "$python" -I "$here/move-target.py" guard --lab-dir "$lab_dir" --name "$name" --address "$address"
+fi
+
 candidate='' new_key='' scan='' matched='' linked=no
 finish() {
   if [[ $linked == yes ]]; then
@@ -406,6 +417,9 @@ fi
 
 # Check even a rebuilt target before trusting a replacement key.
 check_inventory "$name" "$key_only"
+if [[ $key_only == no && -f $prod ]]; then
+  "${writer[@]}" "$python" -I "$here/move-target.py" guard --lab-dir "$lab_dir" --candidate "$candidate"
+fi
 # Publish trust first. A failed inventory replacement triggers finish above.
 if [[ $trusted_matches != yes ]]; then
   new_key=$(mktemp "$known_dir/.add-key.XXXXXX")

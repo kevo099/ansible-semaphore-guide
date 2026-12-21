@@ -28,6 +28,9 @@ password, check every machine's health, reboot one target, retire a target,
 recover from a rebuilt target or controller, update the controller, read a
 target's values again, and unlock `svc_ansible` after hardening.
 
+[Lab, Prod and All](inventory-environments.md) explains the optional
+inventory selector, how to move a host and how to recover an interrupted move.
+
 ## Worked platforms
 
 - [Proxmox VE](platform-proxmox.md): build VMs from an ISO or a cloud image,

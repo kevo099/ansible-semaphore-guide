@@ -17,6 +17,14 @@ controllers, including the SELinux labels of the files it writes.
 For a menu change alone, [organize the Task Templates tabs](task-tabs.md#organize-an-existing-project).
 This works independently of a playbook or runtime update.
 
+**Upgrading from v1.15.0 for Lab, Prod and All?** A plan with nothing to
+change is expected on a current, unmodified installation. The updater leaves
+the original inventory and the 24 installed templates in place. Follow the
+[one-time inventory setup](inventory-environments.md#set-up-once) from the
+new checkout to create the files, register Prod and All and add **Ping by
+inventory**. Use this checkout for future onboarding and removal so the
+helpers check Prod membership. Keep the new selector off change templates.
+
 The whole upgrade is at most four steps, each described below. A controller
 installed from `v1.8.0` or later needs only the first two.
 

@@ -82,6 +82,24 @@ for tool in ssh scp ssh-keygen sudo; do
   command -v "$tool" >/dev/null || stop "This needs $tool."
 done
 
+# Check the entire batch before the first SSH connection. Keep moves out until
+# add-target.sh finishes, including a first move that would create prod.ini.
+folder=${lab_dir:-/opt/ansible-lab}
+if [[ -d $folder ]]; then
+  { exec 9<"$folder"; } 2>/dev/null || stop "Cannot lock $folder for onboarding."
+  flock -s -w 120 9 || stop "Another process is moving targets in $folder. Retry when it finishes."
+  prod=$folder/inventories/prod.ini
+  pending=$folder/inventories/.move-pending
+  if [[ -e $prod || -L $prod || -e $pending || -L $pending || -d $folder/inventories/all ]]; then
+    guard=(guard --lab-dir "$folder")
+    [[ -z $name ]] || guard+=(--name "$name")
+    for target in "${targets[@]}"; do guard+=(--address "${target#*@}"); done
+    python=python3.12
+    command -v "$python" >/dev/null || python=python3
+    "$python" -I "$here/move-target.py" "${guard[@]}"
+  fi
+fi
+
 work=$(mktemp -d)
 masters=()
 cleanup() {
