@@ -125,6 +125,23 @@ class MoveTests(unittest.TestCase):
         self.prod.symlink_to(self.labfile)
         self.assertIn("without links", self.cli("list", ok=False))
 
+    def test_preserve_selinux_label_before_publishing(self):
+        for status, after in ((0, b"original"), (0, b"other"), (1, b"original")):
+            with self.subTest(status=status, after=after), \
+                    patch.object(move.os, "listxattr", return_value=["security.selinux"]), \
+                    patch.object(move.os, "getxattr", side_effect=[b"original", b"editor", after]), \
+                    patch.object(move.subprocess, "run") as run:
+                run.return_value.returncode = status
+                name = f"staged-{status}-{after.decode()}"
+                if status or after != b"original":
+                    with self.assertRaisesRegex(SystemExit, "SELinux label"):
+                        move.staged(self.directory, name, b"content", self.labfile)
+                else:
+                    staged = move.staged(self.directory, name, b"content", self.labfile)
+                    self.assertEqual(staged.read_bytes(), b"content")
+                run.assert_called_once_with(["chcon", "--reference", self.labfile, "--", self.directory / name],
+                                            capture_output=True, timeout=10)
+
     def test_concurrent_edit_is_preserved(self):
         files, hosts = move.read_pair(self.directory)
         proposed = move.transfer(files, hosts, "lab-ubuntu", "prod")

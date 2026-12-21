@@ -201,8 +201,14 @@ def staged(parent, name, data, reference):
         os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode))
         os.fsync(stream.fileno())
     if "security.selinux" in os.listxattr(reference):
-        require(os.getxattr(path, "security.selinux") == os.getxattr(reference, "security.selinux"),
-                "SELinux labels differ. Check the inventory directory.")
+        # An editor can create unconfined_u files beside the installer's system_u
+        # inventory. Match add-target.sh and verify the full label before publishing.
+        label = os.getxattr(reference, "security.selinux")
+        if os.getxattr(path, "security.selinux") != label:
+            result = subprocess.run(["chcon", "--reference", reference, "--", path],
+                                    capture_output=True, timeout=10)
+            require(result.returncode == 0 and os.getxattr(path, "security.selinux") == label,
+                    "Cannot preserve the SELinux label. Check the inventory directory.")
     return path
 
 
