@@ -31,6 +31,10 @@ are for the manual setup.
 The one-host static inventories in step 3 and the fixed limits in step 6
 each restrict a job to its original target. [Check the selection in Stage 4](stage-4-add-target-first-job.md#check-which-hosts-ping-selects).
 
+To [choose Lab, Prod or All at run time](inventory-environments.md),
+keep the installed File inventory and add a separate Ping template with
+the Inventory prompt. The controller menu moves one host at a time.
+
 ## Open your private browser connection
 
 **Where: workstation.** Keep this SSH session open:

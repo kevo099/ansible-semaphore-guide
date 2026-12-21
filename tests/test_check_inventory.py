@@ -52,6 +52,12 @@ class CheckInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(checker.SelectionError, "two limits"):
             checker.ping_settings(self.client, 1, self.lab)
 
+    def test_inventory_prompt_warns_that_only_the_saved_default_is_checked(self):
+        self.template["task_params"]["allow_override_inventory"] = True
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            checker.ping_settings(self.client, 1, self.lab, preflight=True)
+        self.assertIn("saved defaults only", output.getvalue())
+
     def test_connection_override_in_template_variables_is_flagged(self):
         self.template["environment_ids"] = [5]
         with self.assertRaisesRegex(checker.SelectionError, "overrides"):

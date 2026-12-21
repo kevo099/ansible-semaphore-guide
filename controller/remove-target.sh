@@ -83,6 +83,17 @@ if [[ $lab_owner == UNKNOWN || $(stat -c %U -- "$inventory") != "$lab_owner" ]];
 fi
 in_lab() { if [[ $lab_owner == root ]]; then "$@"; else runuser -u "$lab_owner" -- "$@"; fi; }
 
+# Reject Prod names and interrupted moves before touching Lab or SSH trust.
+prod=$inventory_dir/prod.ini
+pending=$inventory_dir/.move-pending
+if [[ -e $prod || -L $prod || -e $pending || -L $pending || -d $inventory_dir/all ]]; then
+  [[ $lab_owner != root ]] || { echo "Lab and Prod inventories need a non-root editor."; exit 1; }
+  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  python=python3.12
+  command -v "$python" >/dev/null || python=python3
+  in_lab "$python" -I "$here/move-target.py" guard --lab-dir "$lab_dir" --name "$name"
+fi
+
 # Editors do not take the helpers' locks. Never apply an old line number after a manual edit.
 original_inventory=$(in_lab sha256sum -- "$inventory")
 original_trust=$(sha256sum -- "$known_hosts")

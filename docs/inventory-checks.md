@@ -1,5 +1,9 @@
 # Inventory checks and safe changes
 
+Using [Lab, Prod and All](inventory-environments.md)? The checks here
+follow the original Lab Ping template. Use **Ping by inventory** to check
+Prod or All after a move.
+
 ## Check readiness before the first Ping
 
 On a controller installed by this guide, run the following from the guide
