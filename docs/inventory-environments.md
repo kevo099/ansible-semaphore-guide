@@ -11,6 +11,17 @@ projects, credentials and runners where production requires separate access.
 Moving a name cannot grant or revoke SSH or sudo, provision a machine or move
 a VM between networks.
 
+The installer and updater leave this feature optional. Complete the two
+setup steps below once per project. The original **Ping** template still
+uses `lab.ini`. The separate **Ping by inventory** template lets you choose
+which machines to check. The **All** tab in Task Templates lists jobs.
+
+| Selection | Before moving a host | After moving one of two hosts to Prod |
+| --- | --- | --- |
+| Lab | Both hosts | The host that stayed in Lab |
+| Prod | Empty, so Ping should stop | The host you moved |
+| All | Both hosts | Both hosts, each once |
+
 ## Set up once
 
 Pause affected schedules and let running jobs finish. From this copy of the

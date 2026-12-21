@@ -68,6 +68,12 @@ shows every branch with the file for each step.
 
 Already have a controller? [Preview and organize the Task Templates tabs](docs/task-tabs.md#organize-an-existing-project) without a reinstall.
 
+**Want to choose Lab, Prod or All?** [Set up the inventory selector](docs/inventory-environments.md)
+once. New machines join Lab. Move one at a time with the controller menu,
+then choose an inventory when running **Ping by inventory** in Semaphore.
+The existing change jobs keep their Lab scope. This uses the installed
+Ansible and Semaphore tools and requires no additional service.
+
 ### The short path
 
 What you type, after Stage 0 gave you a controller VM, for **one machine that
@@ -124,6 +130,7 @@ A controller with one onboarded target is the starting point for the rest.
 | Guide | Result |
 | --- | --- |
 | [Runbooks: common tasks](docs/runbooks.md) | Onboard, check health, reboot, retire, change the sudo password, recover from a rebuild: one short recipe each. |
+| [Lab, Prod and All](docs/inventory-environments.md) | Set up the three inventories, check connectivity and move a host between Lab and Prod. |
 | [Command-line Ansible lessons](docs/05-cli-lessons.md) | Preview, apply, repeat and inspect five playbooks from the terminal. |
 | [Semaphore's objects](docs/06-semaphore.md) | Understand the project, keys, inventory and templates the installer seeded, or build them by hand. |
 | [Git and VS Code](docs/07-git-and-vscode.md) | Edit, review and deliberately deliver changes. |
@@ -195,6 +202,7 @@ The files you run yourself, one by one:
 | [`onboard/inventory-info.sh`](onboard/inventory-info.sh) | A prepared machine, read-only | Prints its values for `add-target.sh --from-info` again. |
 | [`controller/add-target.sh`](controller/add-target.sh) | The controller | Adds a host to the lab inventory only when its scanned host key matches the fingerprint you read from its console or from the onboarding output; a repeat changes nothing. With `--from-info` it reads the lines a VM printed as data, never as commands, and checks each value. |
 | [`controller/check-inventory.py`](controller/check-inventory.py) | The controller | Checks the saved Ping template and expected host selection without logging in to targets. |
+| [`controller/move-target.py`](controller/move-target.py) | The controller | Lists inventory membership and moves a host between Lab and Prod. Run as the inventory owner. |
 | [`controller/lab-sudo.py`](controller/lab-sudo.py) | The controller | Stores the targets' shared sudo password in Semaphore as the key **Target sudo password** and chooses it for the lab inventory; `--replace` changes it. |
 | [`controller/remove-target.sh`](controller/remove-target.sh) | The controller | Retires a target: removes its inventory line and trusted host key, keeping a backup of the inventory. Changes only the controller. |
 | [`controller/expose-semaphore.sh`](controller/expose-semaphore.sh) | The controller | Publishes the UI on the VM's address behind an nginx TLS proxy, or in plain HTTP, or reverts to loopback. |

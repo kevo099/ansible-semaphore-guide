@@ -20,6 +20,10 @@ The 24 templates on a new controller have one feature tab each. A tab only
 organizes the list. Check **Inventory**, **Limit** and the reboot option
 before starting a job. Tabs do not restrict permissions or select hosts.
 
+For **Lab**, **Prod** or **All** machines, [set up Ping by inventory](inventory-environments.md).
+Choose **Run → Inventory** on that template. The **All** tab above always
+lists templates, regardless of the inventory you chose.
+
 ## Organize an existing project
 
 Earlier guides put **Ping** under **Baseline** or **Lessons** and **Health
