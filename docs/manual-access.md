@@ -137,7 +137,7 @@ sudo apt-get install -y python3 python3-apt sudo openssh-server
 /usr/bin/python3 -c 'import apt'
 ```
 
-For AlmaLinux, Rocky Linux or registered RHEL 9:
+For AlmaLinux, Oracle Linux, Rocky Linux or registered RHEL 9:
 
 ```bash
 sudo dnf install -y python3 python3-dnf python3-libselinux sudo openssh-server
@@ -146,8 +146,8 @@ sudo restorecon -RF /home/svc_ansible/.ssh
 ```
 
 RHEL package installation needs working subscription repositories. Registration
-is performed with your own account outside the playbooks. AlmaLinux and Rocky
-Linux use their own repositories and do not need a Red Hat subscription.
+is performed with your own account outside the playbooks. AlmaLinux, Oracle Linux
+and Rocky Linux use their own repositories and do not need a Red Hat subscription.
 
 ## Step 4: configure sudo and the account's SSH policy
 

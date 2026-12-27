@@ -8,7 +8,8 @@ from pathlib import Path
 def main():
     marker = Path("/etc/semaphore/.initial-admin-created")
     if marker.exists():
-        raise SystemExit("Initial admin already created; use the documented account recovery procedure")
+        raise SystemExit('Initial admin already created; nothing was changed. To set a new password, see '
+                         'docs/11-troubleshooting.md, "The admin password is lost"')
     password = Path("/etc/semaphore/initial-admin-password").read_text().strip()
     if len(password) < 32:
         raise SystemExit("Initial password file is invalid")

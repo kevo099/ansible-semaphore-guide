@@ -6,6 +6,7 @@ locations moved into a temporary folder and with stand-ins for the commands that
 need root, a network or a package manager. Nothing here changes the system.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ USER_DATA = ROOT / "controller" / "first-boot" / "user-data.yaml"
 SCRIPT = ROOT / "controller" / "first-boot.sh"
 CONF = "/etc/ansible-semaphore-guide/first-boot.conf"
 LOG = "/var/log/ansible-guide-first-boot.log"
+LOCK = "/run/ansible-guide-first-boot.lock"
 ORIGIN = "https://github.com/kevo099/ansible-semaphore-guide.git"
 
 # One stand-in for every command the two scripts may not really run. It records its
@@ -105,7 +107,7 @@ class Relocated(unittest.TestCase):
             (self.bin / name).chmod(0o755)
         self.write_conf()
 
-    def write_conf(self, release="v1.16.0", admin="ada", expose="tunnel", address="", newline="\n"):
+    def write_conf(self, release="v1.17.0", admin="ada", expose="tunnel", address="", newline="\n"):
         lines = [f"release={release}", f"admin={admin}", f"expose={expose}", f"address={address}"]
         self.conf.write_text(newline.join(lines) + newline)
 
@@ -127,11 +129,11 @@ class UserDataTests(unittest.TestCase):
 
     def test_it_is_a_cloud_config_with_the_four_values_git_and_one_command(self):
         self.assertTrue(self.text.startswith("#cloud-config\n"))
-        self.assertEqual(sorted(self.data), ["packages", "runcmd", "write_files"])
-        self.assertEqual(self.data["packages"], ["git"])
+        # Git under packages: would leave cloud-init at "status: error" when the first try comes too early.
+        self.assertEqual(sorted(self.data), ["runcmd", "write_files"])
         [conf] = self.data["write_files"]
         self.assertEqual((conf["path"], conf["owner"], conf["permissions"]), (CONF, "root:root", "0644"))
-        self.assertEqual(conf["content"], "release=v1.16.0\nadmin=REPLACE_WITH_ADMIN_LOGIN\nexpose=tunnel\naddress=\n")
+        self.assertEqual(conf["content"], "release=v1.17.0\nadmin=REPLACE_WITH_ADMIN_LOGIN\nexpose=tunnel\naddress=\n")
         self.assertEqual(len(self.data["runcmd"]), 1)
 
     def test_it_fits_the_smallest_user_data_limit_of_the_common_platforms(self):
@@ -141,7 +143,7 @@ class UserDataTests(unittest.TestCase):
     def test_the_comment_names_each_value_and_both_ways_to_hand_the_file_over(self):
         comment = "".join(line for line in self.text.splitlines(keepends=True) if line.startswith("#"))
         for word in ("release ", "admin ", "expose ", "address ", "vendor data", "Custom data", "holds no secret",
-                     "docs/first-boot-controller.md", "site/index.html", "write_files:, packages: or runcmd:"):
+                     "docs/first-boot-controller.md", "site/index.html", "write_files: or runcmd:"):
             self.assertIn(word, comment)
 
     def test_the_script_fetches_from_this_repository_only(self):
@@ -173,7 +175,7 @@ class BootstrapTests(Relocated):
         guide = self.home / "ansible-semaphore-guide"
         [call] = self.recorded("runuser")
         self.assertEqual(call[1:-1], ["-u", "ada", "--", "env", f"HOME={self.home}", "git", "clone", "--quiet",
-                                      "--branch", "v1.16.0", ORIGIN, str(guide)])
+                                      "--branch", "v1.17.0", ORIGIN, str(guide)])
         self.assertEqual(stat.S_IMODE(self.log.stat().st_mode), 0o600)
 
     def test_a_folder_that_is_already_there_is_not_fetched_again(self):
@@ -185,7 +187,7 @@ class BootstrapTests(Relocated):
         self.write_conf(newline=" \r\n")
         result = self.run_bootstrap()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.recorded("runuser")[0][10], "v1.16.0")
+        self.assertEqual(self.recorded("runuser")[0][10], "v1.17.0")
 
     def test_the_placeholder_stops_it_before_anything_is_fetched(self):
         self.write_conf(admin="REPLACE_WITH_ADMIN_LOGIN")
@@ -209,25 +211,45 @@ class BootstrapTests(Relocated):
         self.assertEqual(self.recorded("runuser"), [])
 
     def test_a_release_name_that_could_be_an_option_is_refused(self):
-        for release in ("", "--upload-pack=x", "v1.16.0 extra", "v1;id"):
+        for release in ("", "--upload-pack=x", "v1.17.0 extra", "v1;id"):
             with self.subTest(release=release):
                 self.write_conf(release=release)
                 self.assertStopped(self.run_bootstrap(), "release= in")
         self.assertEqual(self.recorded("runuser"), [])
 
-    def test_without_git_it_names_the_registration_and_stage_1(self):
+    def without_git(self, dnf):
+        """The commands of a VM without Git, whose dnf is this script, and a sleep that only takes notes."""
         tools = self.work / "tools"
         tools.mkdir()
         for name in ("sed", "tr", "tail", "cut", "install", "tee", "bash", "env", "python3"):
             (tools / name).symlink_to(shutil.which(name) or f"/usr/bin/{name}")
+        waits, asked = self.work / "waits", self.work / "asked"
+        for name, body in (("sleep", f'echo "$1" >> {waits}'), ("dnf", f'echo "$*" >> {asked}\n{dnf}')):
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+            (tools / name).chmod(0o755)
         result = self.run_bootstrap(path=f"{self.bin}:{tools}")
-        self.assertStopped(result, "Git is not installed, so cloud-init could not install packages. On RHEL, register "
-                                   "the system first.")
+        return result, asked.read_text().splitlines(), waits.read_text().splitlines()
+
+    def test_without_git_it_asks_for_minutes_and_then_names_the_registration_and_stage_1(self):
+        result, asked, waits = self.without_git("exit 1")
+        self.assertStopped(result, f"Git could not be installed; the reason is in {self.log}. On RHEL, register the system first.")
+        # With the time that a package tool takes itself, five minutes at most.
+        self.assertEqual((asked, waits), (["-y -q install git"] * 15, ["20"] * 15))
+        self.assertIn("(( SECONDS > 300 ))", bootstrap_script(USER_DATA.read_text()))
         self.assertEqual(self.recorded("runuser"), [])
+
+    def test_a_package_server_that_answers_late_does_not_stop_the_installation(self):
+        # RHEL 9.9 on Azure, December 27, 2026: Red Hat's update server timed out for the first two minutes.
+        git = self.bin / "git"
+        result, asked, waits = self.without_git(
+            f'[ "$(/usr/bin/grep -c . {self.work}/asked)" -ge 3 ] || exit 1\n'
+            f'printf "#!/bin/sh\\n" > {git}; /bin/chmod 755 {git}')
+        self.assertEqual((len(asked), waits), (3, ["20", "20"]), result.stdout + result.stderr)
+        self.assertNotIn("Git could not be installed", result.stdout + result.stderr)
 
     def test_a_fetch_that_fails_is_reported_with_its_reason_in_the_log(self):
         result = self.run_bootstrap(MOCK_CLONE="fail")
-        self.assertStopped(result, f"could not fetch release v1.16.0 from {ORIGIN}")
+        self.assertStopped(result, f"could not fetch release v1.17.0 from {ORIGIN}")
         self.assertIn("fatal: unable to access the repository", self.log.read_text())
 
     def test_a_release_before_this_script_existed_is_named(self):
@@ -248,7 +270,8 @@ class FirstBootScriptTests(Relocated):
         self.os_release.write_text('ID="ubuntu"\nVERSION_ID="24.04"\n')
         self.installer_log = self.work / "installer.log"
         script = SCRIPT.read_text()
-        for original, replacement in ((CONF, self.conf), (LOG, self.log), ("/etc/os-release", self.os_release),
+        self.lock = self.work / "lock"
+        for original, replacement in ((CONF, self.conf), (LOG, self.log), (LOCK, self.lock), ("/etc/os-release", self.os_release),
                                       ("/etc/semaphore/.guide-project-seeded", self.marker),
                                       ("/etc/semaphore/exposure", self.exposure),
                                       ("/etc/semaphore/.practice-project-seeded", self.work / "seeded-earlier")):
@@ -423,6 +446,26 @@ class FirstBootScriptTests(Relocated):
         log = self.log.read_text()
         self.assertEqual((log.count("first-boot: started "), log.count("RESULT: OK"), log.count("RESULT: STOPPED")),
                          (2, 1, 1))
+
+    def test_a_run_beside_the_one_that_still_installs_starts_nothing_and_writes_no_result(self):
+        with self.lock.open("w") as first_boot:
+            fcntl.flock(first_boot, fcntl.LOCK_EX)
+            result = self.run_script()
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("This script is already running here, as it does during the first boot of a new VM. Nothing was\n"
+                          "started. Wait for it, then read how it ended:\n", result.stdout)
+            for command in ("  sudo cloud-init status --wait", f"  sudo tail -n 4 {self.log}"):
+                self.assertIn(command, result.stdout.splitlines())
+            self.assertEqual((self.log.exists(), self.installer_calls()), (False, []))
+        self.assertEqual(self.run_script().returncode, 0)
+
+    def test_what_the_installer_leaves_running_does_not_hold_the_lock(self):
+        (self.controller / "install-controller.sh").write_text("sleep 20 >/dev/null 2>&1 &\necho $! > \"$MOCK_INSTALLER_LOG\"\n")
+        try:
+            for _run in range(2):
+                self.assertEqual(self.run_script().returncode, 0)
+        finally:
+            os.kill(int(self.installer_log.read_text()), 9)
 
     def test_it_needs_root(self):
         result = self.run_script(MOCK_UID="1000")

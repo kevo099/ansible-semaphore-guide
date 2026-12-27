@@ -3,6 +3,9 @@
 # No arguments or --plan: print the plan only. --apply: install on this VM.
 set -euo pipefail
 umask 077
+# Not the locale that the administrator's workstation sent over SSH: this machine may not
+# have it, and Ansible does not start without one it has.
+export LC_ALL=C.UTF-8
 
 usage() {
   cat <<'USAGE'
@@ -10,7 +13,7 @@ Usage: sudo bash controller/install-controller-el9.sh [--plan | --apply [--edito
                                                    [--expose https|http [--address IP_OR_NAME]]
                                                    [--fapolicyd-ready]]
 
-Creates a native Semaphore 2.19.12 / PostgreSQL 16 / Ansible 2.21.4 controller
+Creates a native Semaphore 2.19.21 / PostgreSQL 16 / Ansible 2.21.7 controller
 on a fresh RHEL, AlmaLinux or Rocky Linux 9.4 or later x86_64 VM, then seeds
 Semaphore with a project that runs the guide playbooks from a local folder on
 this VM. RHEL must be registered with BaseOS and AppStream enabled. It does
@@ -73,9 +76,9 @@ Plan:
      keeps inventories/, host_vars/ and group_vars/ out of the folder's Git
      history. Confirm the semaphore account can read the inventory.
  12. Seed Semaphore through its API: project, keys, local folder repository,
-     file inventory, variable groups and 24 scoped task templates across
-     Checks, Baseline, Patching, Reboot, four STIG tabs (RHEL 9, AlmaLinux 9,
-     Rocky Linux 9 and Ubuntu 24.04) and Examples.
+     file inventory, variable groups and the task templates, each with its own
+     limit, on the tabs Checks, Baseline, Patching, Reboot, one STIG tab per
+     system, and Examples.
  13. With --expose, publish the UI on this VM's address, or the one --address
      names (TLS proxy or plain HTTP). If only this step fails, the installer says
      so and prints the exposure command to run again.

@@ -81,7 +81,7 @@ sudo systemctl enable --now ssh
 sudo systemctl start qemu-guest-agent
 ```
 
-On AlmaLinux or Rocky Linux 9:
+On AlmaLinux, Oracle Linux or Rocky Linux 9:
 
 ```bash
 sudo dnf install -y openssh-server sudo python3 python3-dnf python3-libselinux qemu-guest-agent
@@ -164,12 +164,16 @@ attached, a Stage 3 VM.
 
 5. **Enterprise Linux only:** add the [VirtIO RNG](#do-give-enterprise-linux-guests-a-virtio-rng).
 
-6. **Grow the disk, then start.** Cloud images ship small disks; resize
-   before the first boot and cloud-init grows the partition to fill it.
+6. **Grow the disk, then start and watch.** Cloud images ship small disks;
+   resize before the first boot and cloud-init grows the partition to fill it.
+   During that boot the console prints the VM's address and the fingerprints of
+   its SSH host keys. It keeps no scrollback, so attach right after the start;
+   Ctrl-O leaves it:
 
    ```bash
    qm resize VMID scsi0 32G
    qm start VMID
+   qm terminal VMID
    ```
 
 7. **Wait for cloud-init**, in the guest, before any other work:
@@ -177,6 +181,12 @@ attached, a Stage 3 VM.
    ```bash
    sudo cloud-init status --wait
    ```
+
+   As a measure: in December 2026 two new VMs with the
+   [first-boot file](first-boot-controller.md) as vendor data, and Proxmox's
+   package upgrade on, had their controller installed and ready 89 seconds after
+   power-on with Ubuntu 24.04.5, and 115 seconds with AlmaLinux 9.9 and the UI
+   over HTTPS.
 
 8. **Guest agent.** The VM option is on (`--agent enabled=1`), but Ubuntu's
    cloud image does not include the agent. To let the web UI show the guest's
@@ -194,8 +204,8 @@ attached, a Stage 3 VM.
    The guide's cloud-init file does not install it; the agent is a Proxmox
    convenience, not something the guide depends on.
 
-For a Stage 3 VM, run the `qm resize` of step 6, with the target's 40 GiB,
-but not `qm start`: attach the cloud-init file first, as
+For a Stage 3 VM, run only the `qm resize` of step 6, with the target's 40 GiB,
+and do not start it: attach the cloud-init file first, as
 [Stage 3](stage-3-new-vms-cloud-init.md#do-on-proxmox-attach-the-file-to-a-new-vm)
 shows, then start it.
 

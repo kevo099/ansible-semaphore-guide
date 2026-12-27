@@ -23,7 +23,7 @@ support or redistributed benchmark content.
 
 ## Semaphore
 
-- [Community release used here](https://github.com/semaphoreui/semaphore/releases/tag/v2.19.12)
+- [Community release used here](https://github.com/semaphoreui/semaphore/releases/tag/v2.19.21)
 - [Installation](https://semaphoreui.com/docs/admin-guide/installation)
 - [Configuration](https://semaphoreui.com/docs/admin-guide/configuration)
 - [Key Store](https://semaphoreui.com/docs/user-guide/key-store)

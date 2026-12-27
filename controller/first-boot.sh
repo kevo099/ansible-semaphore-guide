@@ -6,17 +6,29 @@
 # writes what happened to /var/log/ansible-guide-first-boot.log. It asks nothing
 # and prints no secret. After a stop, fix its cause and run it again:
 #   sudo bash controller/first-boot.sh
-# A second run never runs the installer twice: on an installed controller it
-# finishes an HTTPS publication that failed, and checks.
+# On an installed controller a second run does not install again: it finishes an
+# HTTPS publication that failed, and checks. While the first run still installs, a
+# second one says so and ends.
 set -euo pipefail
 
 conf=/etc/ansible-semaphore-guide/first-boot.conf
 log=/var/log/ansible-guide-first-boot.log
+lock=/run/ansible-guide-first-boot.lock
 marker=/etc/semaphore/.guide-project-seeded
 exposure=/etc/semaphore/exposure
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 [[ $(id -u) == 0 ]] || { echo 'Run with sudo on the controller.'; exit 1; }
+# A second installer would stop at the files of the one that is still running, and write
+# into the log they share that the installation had failed.
+exec 9> "$lock"
+if ! flock -n 9; then
+  echo 'This script is already running here, as it does during the first boot of a new VM. Nothing was'
+  echo 'started. Wait for it, then read how it ended:'
+  echo '  sudo cloud-init status --wait'
+  echo "  sudo tail -n 4 $log"
+  exit 1
+fi
 # cloud-init runs its commands without a home folder set, which Git and pip expect.
 export HOME=/root
 
@@ -75,7 +87,7 @@ main() {
       # The installer publishes over HTTPS last, after the controller is complete and seeded.
       [[ ! -e $marker ]] ||
         stop "the controller is installed, but publishing the UI over HTTPS failed, for the reason shown above; fix it and run this again: sudo bash controller/first-boot.sh"
-      stop "the installer ended with an error, shown above. docs/stage-1-controller.md, \"When it fails\", lists the causes; the installer does not run twice on one VM, so after a failure half way a new VM is the short way"
+      stop "the installer ended with an error, shown above. docs/stage-1-controller.md, \"When it fails\", lists the causes. After a failure half way, create the VM again, or clear this one with \"Start over after a stop\" there and run this again: sudo bash controller/first-boot.sh"
     fi
   fi
 
@@ -94,5 +106,6 @@ main() {
 # The log repeats the installer's output, which names accounts and paths but no secret.
 # cloud-init keeps the same lines in /var/log/cloud-init-output.log and on the console.
 [[ -e $log ]] || install -m 0600 /dev/null "$log"
-main 2>&1 | tee -a "$log"
+# A program that outlived this script would keep the lock, so none of them gets it.
+main 2>&1 9>&- | tee -a "$log" 9>&-
 exit "${PIPESTATUS[0]}"

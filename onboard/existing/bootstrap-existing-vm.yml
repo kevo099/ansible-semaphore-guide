@@ -24,7 +24,7 @@
 # controller set up by hand, leave it out: the default is ~/.ssh/ansible_lab.pub.
 - name: Prepare an existing VM for the automation account
   hosts: all
-  gather_facts: true
+  gather_facts: false
   become: true
   vars_prompt:
     - name: svc_ansible_password
@@ -55,14 +55,28 @@
         fail_msg: Name one host with --limit; the play asks for that host's sudo password.
         quiet: true
 
+    - name: Check the inventory name before connecting
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname is match('^[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+          - >-
+            inventory_hostname.lower().rstrip('.') not in
+            ['localhost', '127.0.0.1', 'all', 'ungrouped', 'lab', 'ubuntu', 'enterprise_linux',
+             'prod', 'prod_ubuntu', 'prod_enterprise_linux']
+        fail_msg: Choose a plain host alias distinct from the controller and inventory groups.
+        quiet: true
+
+    - name: Gather facts for the selected host
+      ansible.builtin.gather_facts:
+
     - name: Accept only the systems the lessons support
       ansible.builtin.assert:
         that:
           - >-
-            (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_major_version'] == '24')
-            or (ansible_facts['distribution'] in ['AlmaLinux', 'Rocky', 'RedHat']
+            (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_version'] == '24.04')
+            or (ansible_facts['distribution'] in ['AlmaLinux', 'Rocky', 'RedHat', 'OracleLinux']
                 and ansible_facts['distribution_major_version'] == '9')
-        fail_msg: This playbook prepares Ubuntu 24.04 or AlmaLinux, Rocky Linux or RHEL 9 only.
+        fail_msg: This playbook prepares Ubuntu 24.04 or AlmaLinux, Oracle Linux, Rocky Linux or RHEL 9 only.
         quiet: true
 
     - name: Accept only public keys and a password of reasonable length
@@ -127,6 +141,33 @@
         bootstrap_usable_other: >-
           {{ automation_public_keys | map('split') | map('first') | reject('eq', 'ssh-rsa')
              | select('in', bootstrap_accepted) | list }}
+
+    # Another tool may use an account of this name, and the tasks below replace its
+    # password and keys. Decide before them, as onboard-linux.sh does.
+    - name: Look for an svc_ansible that is here already
+      ansible.builtin.getent:
+        database: passwd
+        key: svc_ansible
+        fail_key: false
+
+    - name: Read the sudo rights it has
+      ansible.builtin.command: sudo -l -U svc_ansible
+      register: bootstrap_sudo_before
+      changed_when: false
+      failed_when: false
+
+    - name: Refuse a system account, and one that needs no password for sudo
+      ansible.builtin.assert:
+        that:
+          - bootstrap_uid | int >= 1000
+          - bootstrap_sudo_before.stdout is not search('NOPASSWD|!authenticate')
+        fail_msg: >-
+          svc_ansible exists already, with the UID {{ bootstrap_uid }}. An account below 1000 is a system
+          account, and one with a NOPASSWD or !authenticate rule may belong to another tool.
+          Nothing was changed. See "An svc_ansible that exists already" in
+          docs/stage-2-existing-machines.md.
+        quiet: true
+      when: ansible_facts['getent_passwd']['svc_ansible'] is not none
 
   tasks:
     - name: Ensure the Ubuntu prerequisites

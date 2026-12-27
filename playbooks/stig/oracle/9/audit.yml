@@ -1,0 +1,9 @@
+---
+# Vendor STIG audit of the Oracle Linux 9 hosts in the run's limit; the seeded
+# "Oracle Linux 9 · STIG audit" templates run it. Hosts that run another system are
+# skipped, and reports go to ~/stig-reports/oracle/9/ on the controller.
+- name: Audit Oracle Linux 9 hosts against the vendor STIG
+  ansible.builtin.import_playbook: ../../audit.yml
+  vars:
+    stig_os_scope: OracleLinux-9
+    stig_report_folder: oracle/9

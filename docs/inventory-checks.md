@@ -107,6 +107,8 @@ Do not paste decrypted variables or a full inventory dump into job logs.
 1. Run **Baseline preview** or **Patch preview** for the exact intended machines.
    In the CLI, run the whole play with `--check --diff` and an explicit limit.
 2. Read the changes and every host's recap. Look for the saved preview message.
+   A preview that a machine did not answer saves nothing and names
+   [the Limit that leaves it out](08-operations.md#when-one-machine-is-off).
 3. Use the same controller account, checkout and selection for the corresponding
    apply. Keep reboot approval separate and use a recovery point before patching.
 4. Start with a new preview for each repeat, retry or change of selection.
@@ -116,9 +118,9 @@ The [callback](../playbooks/callback_plugins/lab_selection.py) in the guide's
 serial batches, before the first change. A private digest in the runner account's
 `~/.ansible/lab-previews/` covers aliases, connection settings, the lesson and
 shared preflight and OS files. Each lesson has one record per checkout and
-account. A new preview replaces the earlier one. An apply attempt consumes
-the record. Concurrent jobs for the same lesson must take turns. Failed or
-filtered previews cannot create a usable record.
+account, and one of its own for Prod. A new preview replaces the earlier one.
+An apply attempt consumes the record. Concurrent jobs for the same lesson must
+take turns. Failed or filtered previews cannot create a usable record.
 
 Use the same persistent runner home and checkout path for both jobs.
 A CLI preview under an administrator's account cannot authorize a Semaphore

@@ -1,0 +1,9 @@
+---
+# Vendor STIG remediation of one approved Oracle Linux 9 host; the seeded
+# "Oracle Linux 9 · STIG apply" templates run it. A host that runs another system is
+# refused before anything changes.
+- name: Apply the vendor STIG to one approved Oracle Linux 9 host
+  ansible.builtin.import_playbook: ../../apply.yml
+  vars:
+    stig_os_scope: OracleLinux-9
+    stig_report_folder: oracle/9

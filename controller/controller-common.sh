@@ -5,6 +5,11 @@
 # Those three globals are supplied by the installer sourcing this file.
 # shellcheck disable=SC2154
 
+# The one Semaphore Community release this copy of the guide installs. The installers
+# download it for a new controller and update-runtime.sh for one that exists.
+semaphore_version=2.19.21
+semaphore_digest=d3abfe1df1b80efebae08a53da71c337957884f933d42071fde5cd98f07f7b7d
+
 # mode is checked by the caller before any preflight or install step.
 # shellcheck disable=SC2034
 controller_parse_args() {
@@ -65,8 +70,9 @@ controller_require_fresh_state() {
   for path in /etc/semaphore /opt/ansible-venv /usr/local/bin/semaphore \
               /var/lib/semaphore /etc/systemd/system/semaphore.service "$lab_dir" "$@"; do
     [[ ! -e "$path" && ! -L "$path" ]] || {
-      echo "Existing state: $path. This installer runs only on a fresh VM;"
-      echo 'see docs/11-troubleshooting.md (Installer interrupted or failed).'
+      echo "Existing state: $path. This installer runs only on a fresh VM; nothing was changed."
+      echo 'If an earlier run of it stopped part way, the commands of docs/stage-1-controller.md,'
+      echo '"Start over after a stop", remove what that run made. Then run it again.'
       exit 1
     }
   done
@@ -121,8 +127,8 @@ controller_fapolicyd_rules() {
 # The DISA STIG turns on fapolicyd, which denies programs that no package installed:
 # here Semaphore's binary and the Ansible runtime. It also keeps an administrator and
 # Git from reading the guide's scripts. Without rules for them this installation would
-# stop halfway, at Semaphore's first run, and the installer cannot be run a second time.
-# So it stops here, before it changes anything, and prints the rules to add.
+# stop halfway, at Semaphore's first run. So it stops here, before it changes anything,
+# and prints the rules to add.
 # --fapolicyd-ready skips the check for a site that allowed the same paths another way.
 controller_check_fapolicyd() {
   [[ "$fapolicyd_ready" == no ]] || return 0
@@ -170,8 +176,7 @@ MESSAGE
 fapolicyd is active on this machine, as on a system hardened to the DISA STIG. It
 denies programs that no package installed, which here are Semaphore's binary and
 the Ansible runtime, and it keeps your account and Git from reading the guide's
-scripts. This installation would stop halfway and could not be run again, so
-nothing was changed.
+scripts. This installation would stop halfway, so nothing was changed.
 
 As root, put these four lines in
 /etc/fapolicyd/rules.d/35-ansible-semaphore-guide.rules. The number matters: they
@@ -217,21 +222,28 @@ controller_check_sources() {
   [[ -f "$repo_dir/requirements-controller.txt" ]] || { echo 'Missing requirements-controller.txt.'; exit 1; }
 }
 
-controller_download() {
+# Leaves the checked binary at $cache/semaphore; changes nothing else.
+controller_fetch_semaphore() {
   cache=/var/cache/ansible-semaphore-guide
-  archive=semaphore_community_2.19.12_linux_amd64.tar.gz
-  digest=2576f8a473c5e91bd0d7833976111c56f0ad43720210f9ca437037d10acd97cc
+  archive=semaphore_community_${semaphore_version}_linux_amd64.tar.gz
   install -d -m 0700 "$cache"
-  curl --fail --location --retry 3 --output "$cache/$archive" \
-    "https://github.com/semaphoreui/semaphore/releases/download/v2.19.12/$archive"
-  if ! printf '%s  %s\n' "$digest" "$cache/$archive" | sha256sum --check --status; then
+  curl --fail --silent --show-error --location --retry 3 --output "$cache/$archive" \
+    "https://github.com/semaphoreui/semaphore/releases/download/v$semaphore_version/$archive" || return 1
+  if ! printf '%s  %s\n' "$semaphore_digest" "$cache/$archive" | sha256sum --check --status; then
     rm -f -- "$cache/$archive"
-    echo "SHA-256 mismatch for $archive; deleted the download. Only packages were installed so far."
+    echo "SHA-256 mismatch for $archive; deleted the download."
     echo 'Do not edit the pinned checksum. Check the network path (proxy, captive portal)'
     echo 'and the release, then rerun --apply.'
-    exit 1
+    return 1
   fi
   tar -xzf "$cache/$archive" -C "$cache" semaphore
+}
+
+controller_download() {
+  if ! controller_fetch_semaphore; then
+    echo 'Only packages were installed so far.'
+    exit 1
+  fi
 }
 
 controller_install_runtime() {
@@ -270,8 +282,8 @@ controller_apt_install_postgresql() {
   if apt-get -o DPkg::Lock::Timeout=600 install -y postgresql-16; then return; fi
   if [[ -e /etc/postgresql || -e /var/lib/postgresql ]]; then
     echo 'Installing PostgreSQL 16 failed after it created /etc/postgresql or /var/lib/postgresql,'
-    echo 'so this installer refuses to run again on this VM. See docs/11-troubleshooting.md'
-    echo '(Installer interrupted or failed).'
+    echo 'so this installer refuses to run again as it is. Fix the cause above, remove what this run'
+    echo 'made with the commands of docs/stage-1-controller.md, "Start over after a stop", and run it again.'
   else
     rm -rf /opt/ansible-venv
     echo 'Installing PostgreSQL 16 failed; removed the new /opt/ansible-venv. Fix the cause above and rerun --apply.'
@@ -304,7 +316,8 @@ controller_start() {
   systemctl enable --now semaphore
 
   for _ in {1..30}; do
-    if curl -fs -o /dev/null http://127.0.0.1:3000/api/ping; then break; fi
+    # Never through a proxy that the machine's environment names.
+    if curl --noproxy '*' -fs -o /dev/null http://127.0.0.1:3000/api/ping; then break; fi
     sleep 1
   done
   python3.12 "$script_dir/check-controller.py"
@@ -331,10 +344,14 @@ controller_seed_lab() {
   install -d -o "$editor" -g semaphore -m 2750 "$lab_dir" "$lab_dir/inventories" "$lab_dir/content"
   # One folder per STIG system and version for SCAP files you supply, as in playbooks/stig/
   local system
-  for system in rhel/9 almalinux/9 rocky/9 ubuntu/24.04; do
+  for system in rhel/9 almalinux/9 rocky/9 oracle/9 ubuntu/24.04; do
     install -d -o "$editor" -g semaphore -m 2750 "$lab_dir/content/${system%/*}" "$lab_dir/content/$system"
   done
   cp -r "$repo_dir/playbooks" "$lab_dir/playbooks"
+  # Python would make this folder at the first run. Made by an administrator whose umask is
+  # 077, as on a system hardened to the DISA STIG, it is closed to the service, and Ansible
+  # then ends every job, because it cannot list a folder below its plugins.
+  install -d -o "$editor" -g semaphore -m 2750 "$lab_dir/playbooks/callback_plugins/__pycache__"
   install -o "$editor" -g semaphore -m 0640 "$repo_dir/ansible.cfg" "$lab_dir/ansible.cfg"
   install -d -o "$editor" -g semaphore -m 2750 "$lab_dir/scripts"
   install -o "$editor" -g semaphore -m 0640 "$repo_dir/scripts/summarize_xccdf.py" "$lab_dir/scripts/summarize_xccdf.py"

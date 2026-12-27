@@ -1,10 +1,13 @@
 ---
-- name: Patch one lab machine at a time
-  hosts: lab
+- name: Patch one machine at a time
+  # Lab, unless the run reads an inventory that holds only Prod, inventories/prod.ini.
+  hosts: "{{ 'prod' if 'prod' in groups and 'lab' not in groups else 'lab' }}"
   become: true
   gather_facts: false
+  # One machine is one batch, and Ansible ends the run when a whole batch fails or stops
+  # answering. any_errors_fatal would count a machine that stops answering twice, and
+  # ansible-core 2.21 would then go on to the next one.
   serial: 1
-  any_errors_fatal: true
   vars:
     lab_review_operation: patch
     allow_reboot: false
@@ -28,6 +31,14 @@
           Pass JSON or YAML booleans, for example -e '{"allow_reboot":true}'.
           The key=value form produces strings and is rejected.
         quiet: true
+
+    # The end of the run compares with this. No module lists units by their state.
+    - name: List the units that run before the updates # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv: [systemctl, list-units, --state=active, --plain, --no-legend, --no-pager]
+      register: patch_units_before
+      changed_when: false
+      when: not ansible_check_mode
   tasks:
     # The boot ID is new at every start and differs between any two machines. The
     # lookup reads it where Ansible runs, so the same value means this host is the
@@ -44,13 +55,25 @@
           {{ (lab_boot_id.content | b64decode | trim) ==
              (lookup('ansible.builtin.file', '/proc/sys/kernel/random/boot_id') | trim) }}
 
+    # In check mode apt reads the lists already on the machine, so with old ones a preview
+    # shows nothing to do on a machine that is far behind. The preview therefore refreshes
+    # them for real, as dnf does with its metadata in check mode. That changes no package,
+    # and an apply within the hour works from the same lists.
+    - name: Refresh the Ubuntu package lists, in a preview too
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: "{{ 0 if ansible_check_mode else 3600 }}"
+        lock_timeout: 600
+        auto_install_module_deps: false
+      check_mode: false
+      changed_when: false
+      when: ansible_facts['os_family'] == 'Debian'
+
     # After a library update, Ubuntu's needrestart restarts the services that use it,
     # Semaphore among them, which would end this run halfway on the controller it comes
     # from. There the restarts are left for the administrator, and the report says so.
     - name: Upgrade Ubuntu packages without removals
       ansible.builtin.apt:
-        update_cache: true
-        cache_valid_time: 3600
         upgrade: dist
         fail_on_autoremove: true
         autoremove: false
@@ -58,6 +81,27 @@
         auto_install_module_deps: false
       environment: "{{ {'NEEDRESTART_SUSPEND': '1'} if lab_is_controller else {} }}"
       when: ansible_facts['os_family'] == 'Debian'
+
+    # dnf also has nothing to do where no repository is enabled, as on a RHEL machine whose
+    # registration has lapsed. Such a machine gets no updates and must not look up to date.
+    - name: List the enabled Enterprise Linux repositories
+      ansible.builtin.command:
+        argv: [dnf, --quiet, repolist, --enabled]
+      register: patch_repositories
+      changed_when: false
+      check_mode: false
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Require an enabled Enterprise Linux repository
+      ansible.builtin.assert:
+        that: patch_repositories.stdout | trim | length > 0
+        fail_msg: >-
+          No package repository is enabled on {{ inventory_hostname }}, so it gets no updates.
+          Nothing was changed there. On that machine, sudo dnf repolist --all lists the ones that
+          are off, and on RHEL sudo subscription-manager refresh shows whether its registration
+          still holds.
+        quiet: true
+      when: ansible_facts['os_family'] == 'RedHat'
 
     - name: Install the EL reboot-check plugin
       ansible.builtin.dnf:
@@ -73,14 +117,39 @@
         state: latest
         update_cache: true
         lock_timeout: 600
+      register: patch_dnf
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    # With --diff, apt prints the packages of its upgrade. dnf only returns them.
+    - name: Name the Enterprise Linux packages of this upgrade
+      vars:
+        patch_dnf_packages: >-
+          {{ patch_dnf.results | default([]) | select('match', 'Installed: ')
+             | map('regex_replace', '^Installed: ', '') | sort | list }}
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: {{ patch_dnf_packages | length }} package(s)
+          {{ 'would be installed' if ansible_check_mode else 'installed' }}: {{ patch_dnf_packages | join(' ') }}
+      when: patch_dnf_packages | length > 0
+
+    # A STIG-hardened machine gives this login the umask 077, and dnf has just stored its
+    # metadata with it. The Health report reads that metadata without sudo, as on any machine.
+    - name: Keep the Enterprise Linux package metadata readable, in a preview too
+      ansible.builtin.file:
+        path: /var/cache/dnf
+        state: directory
+        mode: u=rwX,go=rX
+        recurse: true
+      check_mode: false
+      changed_when: false
       when: ansible_facts['os_family'] == 'RedHat'
 
     - name: Explain what check mode cannot predict
       ansible.builtin.debug:
         msg: >-
-          CHECK MODE: package changes above are predictions using available
-          repository metadata. No updates or reboot were applied. The reboot
-          decision is unknown until updates have actually run; it was skipped.
+          CHECK MODE: the package lists were refreshed, and the changes above are
+          what an apply would install now. No package was changed and nothing was
+          rebooted. Whether a reboot is needed is known only once updates have run.
       when: ansible_check_mode
 
     - name: Detect and optionally handle a reboot after real patching
@@ -131,3 +200,45 @@
                  else ('completed and connection restored' if (lab_reboot_needed and allow_reboot)
                  else ('required; left for the operator' if lab_reboot_needed
                  else 'not requested by the operating system')) }}.{{ lab_services_suffix }}
+
+    # The run keeps one SSH connection open per machine, and that outlives an SSH
+    # service the update broke. A new login has to work before the next machine starts.
+    - name: Close the open SSH connection
+      ansible.builtin.meta: reset_connection
+
+    - name: Prove that this machine still accepts a new login
+      ansible.builtin.ping:
+
+    # SSH also answers on a machine whose application the updates or the restart broke. The next
+    # machine must not get the same updates then. Only a unit that ran before counts: one that had
+    # failed already, or that a timer starts now and then, says nothing about these updates. Nor
+    # does a unit that waits for the network at boot: it fails where a link takes too long.
+    - name: Look for services that the updates broke
+      when: not ansible_check_mode
+      block:
+        # degraded means the boot finished with failed units; timeout exits 124 after 5 minutes.
+        - name: Wait for the boot to finish
+          ansible.builtin.command:
+            argv: [timeout, '300', systemctl, is-system-running, --wait]
+          changed_when: false
+          failed_when: false
+
+        - name: List the units that have failed after the updates # noqa: command-instead-of-module
+          ansible.builtin.command:
+            argv: [systemctl, list-units, --state=failed, --plain, --no-legend, --no-pager]
+          register: patch_units_failed
+          changed_when: false
+
+        - name: Stop before the next machine when a service no longer runs
+          vars:
+            patch_units_broken: >-
+              {{ patch_units_failed.stdout_lines | map('regex_replace', '^[●\s]*(\S+).*$', '\1')
+                 | reject('search', '-wait-online\.service$') | list
+                 | intersect(patch_units_before.stdout_lines | map('regex_replace', '^[●\s]*(\S+).*$', '\1') | list) }}
+          ansible.builtin.assert:
+            that: patch_units_broken | length == 0
+            fail_msg: >-
+              {{ inventory_hostname }} has its updates, and these ran before them and have failed since:
+              {{ patch_units_broken | join(', ') }}. Look at them there with systemctl status before
+              the next machine gets the same updates.
+            quiet: true

@@ -8,11 +8,12 @@ lessons, and prints only names and numeric identifiers. It refuses to run twice.
 
 With --update, controller/update-controller.sh runs it on a controller that is
 already seeded: it adds the variable groups, template tabs and templates this
-release seeds that the project lacks, and puts untabbed seeded templates on
-their tab. Seeded objects that this release replaces are reported and kept;
---remove-replaced deletes them, except a template that a schedule or
-integration still runs. It changes nothing else. --plan shows what an update
-would do.
+release seeds that the project lacks, puts untabbed seeded templates on their
+tab, and adds this release's Limit prompt to seeded templates whose Ansible
+options you have not changed. Seeded objects that this release replaces are
+reported and kept; --remove-replaced deletes them, except a template that a
+schedule or integration still runs. It changes nothing else. --plan shows what
+an update would do.
 """
 
 import argparse
@@ -61,6 +62,25 @@ REBOOT_PROMPT = [{
     "values": [{"name": "REBOOT NOW - restart this one target", "value": "REBOOT NOW"}],
 }]
 
+# playbooks/operations/password.yml reads both answers from its environment. An extra variable,
+# a secret one too, would be in the process list, where every account on the controller can
+# read it, and Ansible would evaluate it as a template.
+SUDO_PASSWORD_PROMPT = [{
+    "name": "NEW_SUDO_PASSWORD",
+    "title": "New sudo password of svc_ansible",
+    "description": "15 characters or more, the same on every machine. The present one is allowed, and starts its days anew.",
+    "type": "secret",
+    "target": "env",
+    "required": True,
+}, {
+    "name": "NEW_SUDO_PASSWORD_AGAIN",
+    "title": "The same password again",
+    "description": "Nothing is changed when the two differ.",
+    "type": "secret",
+    "target": "env",
+    "required": True,
+}]
+
 # What the guide calls the things it seeds. Releases before v1.12.0 gave them the
 # names listed in FORMER_NAMES. An update gives an object that still has an earlier
 # name its name of today, and leaves an object you renamed yourself as it is.
@@ -104,14 +124,19 @@ MOVED_PLAYBOOKS = {
 # Ansible options for each template. The playbooks' preflight requires an explicit
 # limit; this release passes the template's Limit option to ansible-playbook as --limit.
 ALL_LAB_TARGETS = {"limit": ["lab"]}
-# STIG apply changes one approved target per run, so its Run dialog asks for the host.
+# Every job for all machines but Ping starts with the whole group and takes a smaller Limit
+# in its Run dialog, such as lab,!lab-alma while that machine is off; an apply still needs a
+# preview of exactly the same machines.
+LAB_OR_FEWER = {"limit": ["lab"], "allow_override_limit": True}
+# STIG apply changes one approved target per run, so its Run dialog asks for the host. So do
+# the two examples: Webserver replaces the whole nginx configuration of its machine.
 ONE_TARGET_PER_RUN = {"limit": [], "allow_override_limit": True}
 
 # One STIG tab per operating system and version, matching the playbook folders
 # playbooks/stig/<system>/<version>/. Each audit runs on the system's inventory
 # group, and the playbook skips hosts there that run another system. DISA
-# publishes SCAP benchmarks for RHEL 9 and Ubuntu 24.04. Their prefilled path is
-# the system's folder under the lab folder's content/ folder: the playbook scans
+# publishes SCAP benchmarks for RHEL 9, Oracle Linux 9 and Ubuntu 24.04. Their prefilled
+# path is the system's folder under the lab folder's content/ folder: the playbook scans
 # with the one *_Benchmark.xml file there, so a newer release needs no edit.
 DISA_PROFILE = "xccdf_mil.disa.stig_profile_MAC-1_Classified"
 STIG_SYSTEMS = [
@@ -119,6 +144,7 @@ STIG_SYSTEMS = [
     ("RHEL 9", "rhel/9", "enterprise_linux", "content/rhel/9"),
     ("AlmaLinux 9", "almalinux/9", "enterprise_linux", None),
     ("Rocky Linux 9", "rocky/9", "enterprise_linux", None),
+    ("Oracle Linux 9", "oracle/9", "enterprise_linux", "content/oracle/9"),
     ("Ubuntu 24.04", "ubuntu/24.04", "ubuntu", "content/ubuntu/24.04"),
 ]
 
@@ -132,35 +158,63 @@ def disa_group(label):
 
 
 def stig_lessons(label, folder, group, disa_file):
-    audit, apply = f"playbooks/stig/{folder}/audit.yml", f"playbooks/stig/{folder}/apply.yml"
+    audit, apply = (str(Path("playbooks/stig", folder, name)) for name in ("audit.yml", "apply.yml"))
+    # An audit starts with the whole group and takes fewer, such as the one machine just prepared.
+    all_or_fewer = {"limit": [group], "allow_override_limit": True}
     lessons = [
-        (f"{label} · STIG audit", audit, [], DEFAULTS, [], {"limit": [group]}),
+        (f"{label} · STIG audit", audit, [], DEFAULTS, [], all_or_fewer),
         (f"{label} · STIG apply (approval required)", apply, [], DEFAULTS,
          RECOVERY_PROMPT, ONE_TARGET_PER_RUN),
         (f"{label} · STIG apply, allow required reboot", apply, [], "Allow required reboot",
          RECOVERY_PROMPT, ONE_TARGET_PER_RUN),
     ]
     if disa_file:
-        lessons.append((f"{label} · STIG audit, DISA SCAP file", audit, [], disa_group(label), [],
-                        {"limit": [group]}))
+        lessons.append((f"{label} · STIG audit, DISA SCAP file", audit, [], disa_group(label), [], all_or_fewer))
     return lessons
 
 
 LESSONS = [
     # name, playbook, extra arguments, variable group, run prompt, Ansible options
     ("Ping", "playbooks/baseline/ping.yml", [], DEFAULTS, [], ALL_LAB_TARGETS),
-    ("Baseline preview", "playbooks/baseline/baseline.yml", ["--check", "--diff"], DEFAULTS, [], ALL_LAB_TARGETS),
-    ("Baseline apply", "playbooks/baseline/baseline.yml", ["--diff"], DEFAULTS, [], ALL_LAB_TARGETS),
-    ("Users", "playbooks/examples/users.yml", [], DEFAULTS, [], ALL_LAB_TARGETS),
-    ("Webserver", "playbooks/examples/webserver.yml", [], DEFAULTS, [], ALL_LAB_TARGETS),
-    ("Patch preview", "playbooks/patching/patch.yml", ["--check", "--diff"], DEFAULTS, [], ALL_LAB_TARGETS),
-    ("Patch, no reboot", "playbooks/patching/patch.yml", [], DEFAULTS, [], ALL_LAB_TARGETS),
-    ("Patch, allow required reboot", "playbooks/patching/patch.yml", [], "Allow required reboot", [], ALL_LAB_TARGETS),
+    ("Baseline preview", "playbooks/baseline/baseline.yml", ["--check", "--diff"], DEFAULTS, [], LAB_OR_FEWER),
+    ("Baseline apply", "playbooks/baseline/baseline.yml", ["--diff"], DEFAULTS, [], LAB_OR_FEWER),
+    ("Users", "playbooks/examples/users.yml", [], DEFAULTS, [], ONE_TARGET_PER_RUN),
+    ("Webserver", "playbooks/examples/webserver.yml", [], DEFAULTS, [], ONE_TARGET_PER_RUN),
+    ("Patch preview", "playbooks/patching/patch.yml", ["--check", "--diff"], DEFAULTS, [], LAB_OR_FEWER),
+    ("Patch, no reboot", "playbooks/patching/patch.yml", [], DEFAULTS, [], LAB_OR_FEWER),
+    ("Patch, allow required reboot", "playbooks/patching/patch.yml", [], "Allow required reboot", [], LAB_OR_FEWER),
 ] + [lesson for system in STIG_SYSTEMS for lesson in stig_lessons(*system)] + [
     # Day-to-day jobs. The health report reads without sudo, so it works right after Ping.
-    ("Health report", "playbooks/operations/report.yml", [], DEFAULTS, [], ALL_LAB_TARGETS),
+    ("Health report", "playbooks/operations/report.yml", [], DEFAULTS, [], LAB_OR_FEWER),
     ("Reboot one target", "playbooks/operations/reboot.yml", [], DEFAULTS, REBOOT_PROMPT, ONE_TARGET_PER_RUN),
+    ("Set the sudo password", "playbooks/operations/password.yml", [], DEFAULTS, SUDO_PASSWORD_PROMPT, LAB_OR_FEWER),
 ]
+LESSON_OF = {lesson[0]: lesson for lesson in LESSONS}
+
+# What releases before v1.17.0 gave these templates: no Limit in the Run dialog, where
+# Semaphore ignores one that is sent anyway. An update gives a template today's options
+# while it still has exactly these.
+FORMER_OPTIONS = {**dict.fromkeys(("Baseline preview", "Baseline apply", "Patch preview", "Patch, no reboot",
+                                   "Patch, allow required reboot", "Users", "Webserver", "Health report"),
+                                  ALL_LAB_TARGETS),
+                  **{name: {"limit": options["limit"]} for name, playbook, _, _, _, options in LESSONS
+                     if playbook.endswith("/audit.yml")}}
+
+# The same reviewed playbooks for the machines moved to Prod, on one tab of their own. An
+# update adds them once the project has the File inventory inventories/prod.ini. That file
+# has no Lab machine and lab.ini no Prod machine, so neither kind of job reaches the other's.
+# The STIG templates cover every system at once: the shared playbooks give each host its own
+# vendor's content, exceptions file and report folder.
+PROD_INVENTORY = "inventories/prod.ini"
+# Ansible fills in the folder of each host's own system.
+PROD_CONTENT = "content/{{ stig_systems[stig_os_key].folder }}"
+PROD_LESSONS = [(f"Prod · {name}", playbook, extra_args, group, prompt,
+                 dict(options, limit=["prod"] if options["limit"] else []))
+                for name, playbook, extra_args, group, prompt, options in LESSONS
+                if not playbook.startswith(("playbooks/stig/", "playbooks/examples/"))]
+PROD_LESSONS += stig_lessons("Prod", "", "prod", PROD_CONTENT)
+PROD_VIEWS = [("Prod", [lesson[0] for lesson in PROD_LESSONS])]
+
 
 VARIABLE_GROUPS = {
     DEFAULTS: {},
@@ -170,16 +224,19 @@ VARIABLE_GROUPS = {
     **{disa_group(label): {"stig_content_file": disa_file, "stig_content_profile": DISA_PROFILE}
        for label, _folder, _group, disa_file in STIG_SYSTEMS if disa_file},
 }
+# Added with the Prod tab.
+PROD_VARIABLE_GROUPS = {disa_group("Prod"): {"stig_content_file": PROD_CONTENT, "stig_content_profile": DISA_PROFILE}}
 
 
 # Templates have exactly one view besides All. Put routine checks first and
-# keep the explicit restart separate from both diagnostics and patching.
+# keep the explicit restart separate from both diagnostics and patching. The sudo
+# password is a setting that every machine shares, so its job is on the Baseline tab.
 PATCH_TAB = ("Patching", ["Patch preview", "Patch, no reboot", "Patch, allow required reboot"])
 STIG_TABS = [(stig_tab(system[0]), [lesson[0] for lesson in stig_lessons(*system)]) for system in STIG_SYSTEMS]
 EXAMPLE_TAB = (EXAMPLES_TAB, ["Users", "Webserver"])
 VIEWS = [
     ("Checks", ["Ping", "Health report"]),
-    (BASELINE_TAB, ["Baseline preview", "Baseline apply"]),
+    (BASELINE_TAB, ["Baseline preview", "Baseline apply", "Set the sudo password"]),
     PATCH_TAB,
     ("Reboot", ["Reboot one target"]),
     *STIG_TABS,
@@ -187,8 +244,9 @@ VIEWS = [
 ]
 # A normal controller update preserves the previous layout. Changing the menus
 # on an existing project is a separate, reviewable action in organize-tabs.py.
+# A template that a release adds needs its tab here as well.
 PREVIOUS_VIEWS = [
-    (BASELINE_TAB, ["Ping", "Baseline preview", "Baseline apply"]),
+    (BASELINE_TAB, ["Ping", "Baseline preview", "Baseline apply", "Set the sudo password"]),
     PATCH_TAB,
     *STIG_TABS,
     ("Operations", ["Health report", "Reboot one target"]),
@@ -245,10 +303,21 @@ def lab_dir_path(value):
     return str(path)
 
 
+def seeded_description(options):
+    limit = ", ".join(options["limit"])
+    if not limit:
+        rule = "Enter exactly one host in the Limit prompt."
+    elif limit in ("lab", "prod"):
+        fewer = f", or fewer in the Limit prompt, such as {limit},!NAME" if options.get("allow_override_limit") else ""
+        rule = f"Limit: every host in the {limit} group{fewer}."
+    else:
+        fewer = ", or fewer in the Limit prompt, such as NAME" if options.get("allow_override_limit") else ""
+        rule = f"Limit: the {limit} group{fewer}; hosts there that run another system are skipped."
+    return f"Seeded by the guide; runs from the local lab folder. {rule}"
+
+
 def template_payload(project_id, ids, lesson, vaults=(), view_of=VIEW_OF):
     name, playbook, extra_args, group, prompt, options = lesson
-    one_target = options.get("allow_override_limit", False)
-    limit = ", ".join(options.get("limit", []))
     return {
         "project_id": project_id,
         "name": name,
@@ -260,10 +329,7 @@ def template_payload(project_id, ids, lesson, vaults=(), view_of=VIEW_OF):
         "environment_ids": [ids["environments"][group]],
         "arguments": json.dumps(extra_args),
         "task_params": copy.deepcopy(options),
-        "description": ("Seeded by the guide; runs from the local lab folder. "
-                        + ("Enter exactly one host in the Limit prompt." if one_target
-                           else "Limit: every host in the lab group." if limit == "lab"
-                           else f"Limit: the {limit} group; hosts there that run another system are skipped.")),
+        "description": seeded_description(options),
         "allow_override_args_in_task": False,
         "suppress_success_alerts": False,
         "survey_vars": prompt,
@@ -291,9 +357,9 @@ def view_payloads(project_id, first_position=1):
             for index, (title, _names) in enumerate(VIEWS)}
 
 
-def environment_payloads(project_id):
+def environment_payloads(project_id, groups=VARIABLE_GROUPS):
     return {name: {"project_id": project_id, "name": name, "json": json.dumps(values), "env": "{}"}
-            for name, values in VARIABLE_GROUPS.items()}
+            for name, values in groups.items()}
 
 
 def seed_plan(project_id, ids, lab_dir, ssh_login):
@@ -317,8 +383,10 @@ def update_plan(existing, repository_id, inventory_id):
     for the replaced templates. Only templates bound to the lab folder's
     repository and inventory count as seeded; a template of yours with a seeded
     name elsewhere is never touched. Existing objects are never changed, except
-    that a seeded template without a tab is put on its tab. Duplicate names that
-    the update would have to choose between are reported and stop an apply.
+    that a seeded template without a tab is put on its tab, and that "limits"
+    lists the seeded templates whose Ansible options are still an earlier
+    release's, which get those of today. Duplicate names that the update would
+    have to choose between are reported and stop an apply.
 
     Release v1.12.0 gave the seeded objects the names of their features, a tab
     per feature and a folder per feature. "renames" lists the objects that still
@@ -358,6 +426,24 @@ def update_plan(existing, repository_id, inventory_id):
     seeded_names = [t["name"] for t in seeded]
     duplicated = sorted({name for name in seeded_names if seeded_names.count(name) > 1})
     missing_templates = [lesson[0] for lesson in LESSONS if lesson[0] not in seeded_names]
+    prod = [i for i in existing.get("inventories") or [] if reads(i, PROD_INVENTORY, repository_id)]
+    groups = VARIABLE_GROUPS
+    if prod:
+        prod_of = assignments(PROD_VIEWS)
+        present = {t["name"] for inventory in prod for t in
+                   lab_templates(existing["templates"], prod_of, repository_id, inventory["id"])}
+        missing_templates += [name for name in prod_of if name not in present]
+        layout, view_of, groups = layout + PROD_VIEWS, {**view_of, **prod_of}, {**groups, **PROD_VARIABLE_GROUPS}
+        # With per-target passwords in Vault neither inventory has a sudo credential.
+        # Of several inventories, the one counts that the jobs with sudo read.
+        used = next((i for i in prod if lab_templates(existing["templates"], ["Prod · Baseline apply"], repository_id,
+                                                      i["id"])), prod[0])
+        if (existing.get("inventory") or {}).get("become_key_id") and not used.get("become_key_id"):
+            notes.append(f"The inventory {used['name']!r} has no Sudo Credentials, so on Prod only Ping and Health "
+                         "report will work. Choose the key that holds the sudo password of those machines under "
+                         f"Inventory -> {used['name']} -> Sudo Credentials.")
+    limits = [{"id": t["id"], "name": t["name"], "to": LESSON_OF[t["name"]][5]} for t in seeded
+              if t["name"] not in duplicated and has_former_options(t)]
     tabs = [{"id": t["id"], "name": t["name"]} for t in seeded
             if not t.get("view_id") and t["name"] not in duplicated]
     # A template moves only with the update that brings the names of today: while its tab
@@ -375,7 +461,10 @@ def update_plan(existing, repository_id, inventory_id):
                if t.get("repository_id") == repository_id and t.get("playbook") in MOVED_PLAYBOOKS]
     guide_names = set(view_of) | set(REPLACED_TEMPLATES)
     repoint = [t for t in earlier if t["name"] in guide_names and t.get("inventory_id") == inventory_id]
-    needed_envs = {lesson[3] for lesson in LESSONS if lesson[0] in missing_templates}
+    needed_envs = {lesson[3] for lesson in LESSONS + PROD_LESSONS if lesson[0] in missing_templates}
+    # Which of them the jobs should use is a question only while one of the jobs is missing.
+    if len(prod) > 1 and any(lesson[0] in missing_templates for lesson in PROD_LESSONS):
+        several.append(f"inventory that reads {PROD_INVENTORY}")
     ambiguous = sorted(set([f"variable group {name!r}" for name in needed_envs if env_names.count(name) > 1]
                            + [f"tab {title!r}" for title in needed_views if view_titles.count(title) > 1] + several))
     triggers = existing.get("triggers", {})
@@ -384,7 +473,7 @@ def update_plan(existing, repository_id, inventory_id):
     replaced = [t for t in candidates if t not in in_use]
     others = [t for t in existing["templates"] if t not in replaced]
     return {
-        "environments": [name for name in VARIABLE_GROUPS if name not in env_names],
+        "environments": [name for name in groups if name not in env_names],
         "views": [title for title, _names in layout if title not in view_titles],
         "templates": missing_templates,
         "tabs": sorted(tabs, key=lambda t: (t["name"], t["id"])),
@@ -396,6 +485,7 @@ def update_plan(existing, repository_id, inventory_id):
         # Highest first, so that no two of them share a place on the way.
         "positions": sorted(positions, key=lambda item: -item["from"]),
         "moves": sorted(moves, key=lambda t: (t["name"], t["id"])),
+        "limits": sorted(limits, key=lambda t: (t["name"], t["id"])),
         "repoint": sorted(({"id": t["id"], "name": t["name"], "from": t["playbook"],
                             "to": MOVED_PLAYBOOKS[t["playbook"]]} for t in repoint),
                           key=lambda t: (t["name"], t["id"])),
@@ -415,6 +505,34 @@ def update_plan(existing, repository_id, inventory_id):
                           for t in in_use), key=lambda t: (t["name"], t["id"])),
         "edited": [e["name"] for e in existing["environments"] if e["name"] in REPLACED_ENVIRONMENTS and edited(e)],
     }
+
+
+def has_former_options(template):
+    """Whether a seeded template still has the Ansible options that an earlier release gave it.
+
+    It must also run its own playbook with its own arguments: one that you turned into
+    another job is yours. An option that is off counts as absent, as the UI may save it.
+    """
+    name, path = template.get("name"), template.get("playbook")
+    if name not in FORMER_OPTIONS:
+        return False
+    _name, playbook, extra_args, *_rest = LESSON_OF[name]
+    options = {key: value for key, value in (template.get("task_params") or {}).items() if value}
+    return (options == FORMER_OPTIONS[name] and MOVED_PLAYBOOKS.get(path, path) == playbook
+            and json.loads(template.get("arguments") or "[]") == extra_args)
+
+
+def limit_changes(plan):
+    """What a plan does to the Limit of the templates it gives today's options, as readable lines."""
+    return [f"{item['name']}: " + (f"starts with {item['to']['limit'][0]} and takes fewer, such as one machine's name"
+                                   if item["to"]["limit"] else "asks for one machine and no longer runs on all of them")
+            for item in plan["limits"]]
+
+
+def reads(inventory, path, repository_id):
+    """Whether this is a File inventory of that path in the lab folder's repository."""
+    return (inventory.get("type") == "file" and inventory.get("repository_id") == repository_id
+            and inventory.get("inventory") == path)
 
 
 def planned_renames(existing):
@@ -743,8 +861,7 @@ def resolve(client, project_name, lab_dir, project_id=None, user=None):
         f"repository whose URL is the lab folder {lab_dir}", "Check --lab-dir.")
     inventory = exactly_one(
         [i for i in client.call("GET", f"{base}/inventory") or []
-         if i.get("type") == "file" and i.get("repository_id") == repository["id"]
-         and i.get("inventory") == "inventories/lab.ini"],
+         if reads(i, "inventories/lab.ini", repository["id"])],
         "file inventory inventories/lab.ini in that repository", "Add missing templates by hand.")
     templates = client.call("GET", f"{base}/templates") or []
     replaced = lab_templates(templates, REPLACED_TEMPLATES, repository["id"], inventory["id"])
@@ -1090,8 +1207,9 @@ def apply_update(client, found, plan, backup_dir, say=print):
     templates of this release run.
     """
     if plan["ambiguous"]:
-        raise SystemExit("Several objects share a name the update needs: " + "; ".join(plan["ambiguous"])
-                         + ". Rename or remove the extra ones, then run again. Nothing was changed.")
+        raise SystemExit("The update needs one of each, and there are several: " + "; ".join(plan["ambiguous"])
+                         + ". Rename or remove the extra ones, or give an extra inventory another path, then run "
+                         "again. Nothing was changed.")
     if plan.get("taken"):
         raise SystemExit("A name this release gives a seeded object is in use: " + "; ".join(plan["taken"])
                          + ". Rename or remove yours, then run again. Nothing was changed.")
@@ -1106,7 +1224,7 @@ def apply_update(client, found, plan, backup_dir, say=print):
     if note:
         say(note)
     environments, views = found["environments"], found["views"]
-    view_of = assignments(update_views(views))
+    view_of = assignments(update_views(views) + PROD_VIEWS)
     renamed = apply_renames(client, found, plan, backup_dir, say)
     for item in plan.get("positions") or []:
         path = f"{base}/views/{item['id']}"
@@ -1120,7 +1238,7 @@ def apply_update(client, found, plan, backup_dir, say=print):
         environments = client.call("GET", f"{base}/environment") or []
         views = client.call("GET", f"{base}/views") or []
     backup = None
-    if plan["tabs"] or plan.get("moves"):
+    if plan["tabs"] or plan.get("moves") or plan.get("limits"):
         # Semaphore rewrites a template's variable-group links when it saves one; keep
         # every template as it was, root-only, before changing any of them.
         backup = take_backup(client, base, found, backup_dir, "semaphore-templates")
@@ -1129,17 +1247,21 @@ def apply_update(client, found, plan, backup_dir, say=print):
     ids = {"repository": found["repository"]["id"], "inventory": found["inventory"]["id"],
            "environments": {env["name"]: env["id"] for env in environments},
            "views": {view["title"]: view["id"] for view in views}}
+    bodies = environment_payloads(project_id, {**VARIABLE_GROUPS, **PROD_VARIABLE_GROUPS})
     for name in plan["environments"]:
-        body = environment_payloads(project_id)[name]
-        ids["environments"][name] = client.call("POST", f"{base}/environment", body)["id"]
+        ids["environments"][name] = client.call("POST", f"{base}/environment", bodies[name])["id"]
     position = first_free_position(views)
     for title in plan["views"]:
         body = {"project_id": project_id, "title": title, "position": position}
         ids["views"][title] = client.call("POST", f"{base}/views", body)["id"]
         position += 1
-    for lesson in LESSONS:
+    prod = next((i["id"] for i in found.get("inventories") or []
+                 if reads(i, PROD_INVENTORY, ids["repository"])), None)
+    for lesson in LESSONS + PROD_LESSONS:
         if lesson[0] in plan["templates"]:
-            client.call("POST", f"{base}/templates", template_payload(project_id, ids, lesson, vaults, view_of))
+            inventory = prod if lesson in PROD_LESSONS else ids["inventory"]
+            client.call("POST", f"{base}/templates",
+                        template_payload(project_id, dict(ids, inventory=inventory), lesson, vaults, view_of))
     for tab in plan["tabs"]:
         path = f"{base}/templates/{tab['id']}"
         before = client.call("GET", path)
@@ -1154,6 +1276,16 @@ def apply_update(client, found, plan, backup_dir, say=print):
             say(f"Kept the tab you gave {move['name']!r} meanwhile")
             continue
         save_verified(client, path, before, dict(before, view_id=ids["views"][move["to"]]), backup_dir)
+    for item in plan.get("limits") or []:
+        path = f"{base}/templates/{item['id']}"
+        before = client.call("GET", path)
+        if before.get("name") != item["name"] or not has_former_options(before):
+            say(f"Kept the Ansible options you gave {item['name']!r} meanwhile")
+            continue
+        after = dict(before, task_params=item["to"])
+        if before.get("description") == seeded_description(FORMER_OPTIONS[item["name"]]):
+            after["description"] = seeded_description(item["to"])
+        save_verified(client, path, before, after, backup_dir)
     return backup
 
 

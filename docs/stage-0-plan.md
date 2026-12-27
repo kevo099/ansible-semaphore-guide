@@ -40,8 +40,8 @@ Start with one Semaphore task at a time. Larger inventories, report retention,
 package upgrades and security scanners can need more resources. Recheck actual
 available memory and disk before allocating VMs.
 
-Rocky Linux 9 can replace the AlmaLinux target directly. RHEL 9 can replace it
-if you have appropriate repository access. AlmaLinux is useful for general
+Rocky Linux 9 or Oracle Linux 9 can replace the AlmaLinux target directly. RHEL 9
+can replace it if you have appropriate repository access. AlmaLinux is useful for general
 Enterprise Linux administration; it does not turn an AlmaLinux benchmark into
 Red Hat's RHEL benchmark.
 
@@ -55,11 +55,11 @@ mind later means building a new controller VM. Both run only on amd64
 (x86_64), to match the pinned Semaphore binary.
 
 The guide is tested on Ubuntu 24.04 and Enterprise Linux 9. Two changes matter
-before you add newer releases. Ubuntu 26.04 replaces classic sudo with sudo-rs,
-whose password prompt ansible-core 2.20 and 2.21 do not recognize, so password
-`become` fails on those targets; 2.22 recognizes its English prompt. Until then,
-setting `ansible_become_exe: sudo.ws` for those hosts is the upstream
-workaround; it was not tested here. RHEL 10 and Rocky Linux 10 require an
+before you add newer releases. Ubuntu 26.04 replaces classic sudo with sudo-rs.
+ansible-core 2.21.7, which this release installs, answers its password prompt;
+2.21.4 waits for a prompt it does not recognize and fails, and there
+`ansible_become_exe: sudo.ws` for those hosts helps. Both were tried on Ubuntu
+26.04.1. The guide's playbooks still refuse that release. RHEL 10 and Rocky Linux 10 require an
 x86-64-v3 CPU, so give their VMs a CPU type that exposes it, such as `host` in
 Proxmox; AlmaLinux 10 also ships an x86-64-v2 build.
 
@@ -162,6 +162,7 @@ sources:
 - [Ubuntu cloud images](https://cloud-images.ubuntu.com/)
 - [AlmaLinux downloads](https://almalinux.org/get-almalinux/)
 - [Rocky Linux downloads](https://rockylinux.org/download)
+- [Oracle Linux cloud images](https://yum.oracle.com/oracle-linux-templates.html), for a target
 - [Red Hat Enterprise Linux downloads](https://developers.redhat.com/products/rhel/download)
 
 For the controller, select Ubuntu 24.04 LTS, or RHEL, AlmaLinux or Rocky Linux
@@ -312,8 +313,9 @@ once and confirm that it boots from disk and that its network and SSH return.
 Before you go on, confirm the plan as well:
 
 - You can identify each guest in the hypervisor and open its console.
-- The controller will not be a managed target: you never add its own address
-  in Stage 4 or onboard it in Stage 2.
+- The controller will not be a managed target while you learn.
+  [Chapter 8](08-operations.md#patch-the-controller-as-a-target) adds it later,
+  to patch or harden it.
 - The targets you plan are disposable and have no existing application to
   preserve; the lessons change their configuration.
 - You have a way to recover each VM that does not depend on working SSH inside

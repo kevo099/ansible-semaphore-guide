@@ -10,12 +10,14 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import yaml
 
@@ -109,9 +111,10 @@ APT_GET = ('echo "apt-get $*" >>"$LOG"; n=0; [ -f "$LOG.n" ] && read -r n <"$LOG
 # The checks add-target.sh applies, read from the script so they cannot drift apart.
 CHECKS = dict(re.findall(r'\[\[ "\$(name|address|fingerprint)" =~ (\^\S+\$) \]\]', ADD_TARGET))
 GROUPS = re.findall(r'"\$group" == (\w+)', ADD_TARGET)
-# Names add-target.sh refuses with the inventory the installers seed: localhost, Ansible's
-# name for the controller, Ansible's own groups and the guide's.
-RESERVED_NAMES = ("localhost", "all", "ungrouped", "lab", "ubuntu", "enterprise_linux")
+# Exercise the actual names used by the optional mover before Prod exists.
+MOVER = runpy.run_path(str(ROOT / "controller" / "move-target.py"))
+RESERVED_NAMES = sorted(MOVER["RESERVED"]) + ["Prod", "LAB.", "Prod_Ubuntu..", "LocalHost."]
+SUPPORTED = "supported systems are Ubuntu 24.04 and AlmaLinux, Oracle Linux, Rocky Linux or RHEL 9, not "
 
 
 class AddTargetLineMixin:
@@ -244,16 +247,21 @@ class SharedSettingsTests(unittest.TestCase):
             with self.subTest(function=name):
                 self.assertEqual(function(CLOUD_SCRIPT, name), function(ONBOARD, name))
 
+    def test_cloud_init_accepts_the_systems_onboard_linux_accepts_and_refuses_others_in_its_words(self):
+        for source, text in (("onboard-linux.sh", ONBOARD), ("cloud-init", CLOUD_SCRIPT)):
+            with self.subTest(source=source):
+                systems = section(text, 'case "${ID:-}:${VERSION_ID:-}" in', "esac")
+                self.assertEqual(re.findall(r"^  ([a-z]\S*)\)", systems, re.M),
+                                 ["ubuntu:24.04", "almalinux:9*|rocky:9*|rhel:9*|ol:9*"])
+                self.assertIn('"' + SUPPORTED + '${PRETTY_NAME:-unknown}"', systems)
+
     def test_the_scripts_leave_out_every_name_add_target_refuses(self):
         # Printed, such a name would be refused, and so would --name next to it, as a value
         # given both ways; left out, the output asks for --name.
         common = (ROOT / "controller" / "controller-common.sh").read_text()
         seeded = re.search(r"<<'INVENTORY'\n(.*?)^INVENTORY$", common, re.S | re.M)[1]
-        groups = {header.split(":")[0] for header in re.findall(r"^\[([^]]+)\]$", seeded, re.M)}
-        self.assertEqual(set(RESERVED_NAMES), {"localhost", "all", "ungrouped"} | groups)
-        for source, text in (("onboard-linux.sh", ONBOARD), ("cloud-init", CLOUD_SCRIPT)):
-            self.assertEqual(re.findall(r'case "?\$inventory_name"? in ([\w|]+)\) inventory_name= ;; esac', text),
-                             ["|".join(RESERVED_NAMES)], source)
+        groups = {header.split(":")[0] for header in re.findall(r"^\[([^]]+)\]$", seeded + MOVER["PROD"], re.M)}
+        self.assertEqual(MOVER["RESERVED"], {"localhost", "127.0.0.1", "all", "ungrouped"} | groups)
         with tempfile.TemporaryDirectory() as work:
             lab = Path(work, "lab")
             (lab / "inventories").mkdir(parents=True)
@@ -286,6 +294,50 @@ class CloudInitTests(AddTargetInfoMixin, unittest.TestCase):
     def test_targets_yml_finds_the_quoted_key_placeholder_once(self):
         self.assertEqual(CLOUD_INIT_TEXT.count('"REPLACE_WITH_AUTOMATION_PUBLIC_KEY"'), 1)
 
+    def on_system(self, release, after=""):
+        """Run the whole script, or its first lines and after, on a machine with this os-release file.
+
+        The PATH holds only rm and grep, so nothing past the check of the system can run.
+        """
+        script = CLOUD_SCRIPT
+        if after:
+            script = section(script, "set -u", "# Without the users: list above") + after
+        with tempfile.TemporaryDirectory() as work:
+            Path(work, "os-release").write_text(release)
+            left = [Path(work, name) for name in ("ansible-lab-onboard.key", "ansible-lab-onboard.hash", "90-ansible-lab")]
+            for path in left:
+                path.write_text("from cloud-init\n")
+            for path, stand_in in (("/etc/os-release", f"{work}/os-release"), ("/run/ansible-lab", f"{work}/ansible-lab"),
+                                   ("/etc/sudoers.d/", f"{work}/")):
+                self.assertIn(path, script)
+                script = script.replace(path, stand_in)
+            result = run_bash(script, stand_ins(work, {"rm": 'exec /bin/rm "$@"'}, keep_path=False))
+            return result, [path.exists() for path in left]
+
+    def test_an_unsupported_system_stops_before_anything_else(self):
+        for name, version, pretty in (("almalinux", "10.1", "AlmaLinux 10.1 (Heliotrope Lion)"), ("ol", "10.0", "Oracle Linux Server 10.0"),
+                                      ("rhel", "8.10", "Red Hat Enterprise Linux 8.10 (Ootpa)"), ("ubuntu", "26.04", "Ubuntu 26.04.1 LTS"),
+                                      ("debian", "13", "Debian GNU/Linux 13 (trixie)")):
+            with self.subTest(system=pretty):
+                result, left = self.on_system(f'ID="{name}"\nVERSION_ID="{version}"\nPRETTY_NAME="{pretty}"\n')
+                self.assertEqual(result.returncode, 1, result.stdout)
+                # No ready line and none of the lines add-target.sh would accept.
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, f"onboard: ERROR: {SUPPORTED}{pretty}\n"
+                                                "onboard: FAILED; see the errors above\n")
+                # The key's spare copy and a password hash do not stay behind, nor does the sudo
+                # rule, which the sudo of Ubuntu 26.04 cannot read.
+                self.assertEqual(left, [False, False, False])
+
+    def test_a_supported_system_goes_on_with_its_ssh_unit_and_group(self):
+        cases = [("ubuntu", "24.04", "ssh ubuntu")] + [(name, version, "sshd enterprise_linux") for name, version in
+                 (("almalinux", "9.9"), ("rocky", "9.9"), ("rhel", "9.8"), ("ol", "9.8"))]
+        for name, version, expected in cases:
+            with self.subTest(system=name):
+                result, left = self.on_system(f'ID="{name}"\nVERSION_ID="{version}"\n', 'echo "$ssh_unit $inventory_group"\n')
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected + "\n", ""))
+                self.assertEqual(left, [True, True, True])
+
     def install(self, installed, apt, fail=False, update_failures=0):
         """Run the package block with stand-ins that log each command; apt picks the family."""
         block = section(CLOUD_SCRIPT, "# apt-get update takes the package lists' lock", "if ! visudo -cq")
@@ -304,8 +356,8 @@ class CloudInitTests(AddTargetInfoMixin, unittest.TestCase):
                     "sleep": 'echo "sleep $*" >>"$LOG"',
                     "install": 'echo "install $*" >>"$LOG"',
                 }
-            script = ('set -u\nfailed=\nproblem() { echo "onboard: ERROR: $*"; failed=yes; }\n' + block
-                      + 'echo "group=$inventory_group unit=$ssh_unit failed=$failed"\n')
+            script = (f"set -u\ninventory_group={'ubuntu' if apt else 'enterprise_linux'}\n"
+                      'failed=\nproblem() { echo "onboard: ERROR: $*"; failed=yes; }\n' + block + 'echo "failed=$failed"\n')
             result = run_bash(script, stand_ins(work, commands, keep_path=False),
                               {"LOG": str(log), "INSTALLED": " ".join(installed), "FAIL": "1" if fail else "0",
                                "UPDATE_FAILURES": str(update_failures)})
@@ -313,12 +365,12 @@ class CloudInitTests(AddTargetInfoMixin, unittest.TestCase):
 
     def test_packages_are_installed_only_when_missing(self):
         output, log = self.install(["python3", "python3-dnf", "python3-libselinux"], apt=False)
-        self.assertEqual(output, "group=enterprise_linux unit=sshd failed=\n")
+        self.assertEqual(output, "failed=\n")
         self.assertFalse([line for line in log if line.startswith("dnf")], log)
         output, log = self.install(["python3", "python3-dnf"], apt=False)
         self.assertEqual(log[-1], "dnf -y -q install python3-libselinux")
         output, log = self.install(["python3", "python3-apt"], apt=True)
-        self.assertEqual(output, "group=ubuntu unit=ssh failed=\n")
+        self.assertEqual(output, "failed=\n")
         self.assertEqual(log, ["install -d -m 0755 /run/sshd"])
         output, log = self.install(["python3"], apt=True)
         self.assertEqual(log, ["apt-get -o DPkg::Lock::Timeout=600 install -y -q python3-apt",
@@ -327,8 +379,7 @@ class CloudInitTests(AddTargetInfoMixin, unittest.TestCase):
     def test_a_failed_installation_is_reported(self):
         output, log = self.install(["python3"], apt=False, fail=True)
         self.assertEqual(log[-1], "dnf -y -q install python3-dnf python3-libselinux")
-        self.assertEqual(output, "onboard: ERROR: python3-dnf installation failed\n"
-                                 "group=enterprise_linux unit=sshd failed=yes\n")
+        self.assertEqual(output, "onboard: ERROR: python3-dnf installation failed\nfailed=yes\n")
 
     def test_apt_get_update_is_retried_a_bounded_number_of_times(self):
         install = "apt-get -o DPkg::Lock::Timeout=600 install -y -q python3-apt"
@@ -336,12 +387,12 @@ class CloudInitTests(AddTargetInfoMixin, unittest.TestCase):
         output, log = self.install(["python3"], apt=True, update_failures=2)
         self.assertEqual(log, [install] + ["apt-get update -q", "sleep 10"] * 2
                          + ["apt-get update -q", install, "install -d -m 0755 /run/sshd"])
-        self.assertEqual(output.splitlines(), [RETRY, RETRY, "group=ubuntu unit=ssh failed="])
+        self.assertEqual(output.splitlines(), [RETRY, RETRY, "failed="])
         # Thirty failures, ten seconds apart, are about five minutes; then cloud-init reports an error.
         output, log = self.install(["python3"], apt=True, update_failures=30)
         self.assertEqual((log.count("apt-get update -q"), log.count("sleep 10"), log.count(install)), (30, 29, 1))
         self.assertEqual(output.splitlines()[-3:], [GAVE_UP, "onboard: ERROR: python3-apt installation failed",
-                                                    "group=ubuntu unit=ssh failed=yes"])
+                                                    "failed=yes"])
 
     def test_access_refusals_are_problems_and_patterns_only_warnings(self):
         block = section(CLOUD_SCRIPT, "# sshd refuses an account that DenyUsers", "# Reload a running server")
@@ -546,15 +597,16 @@ class OnboardScriptTests(AddTargetInfoMixin, unittest.TestCase):
         self.assertNotIn('ssh-keygen -lf "$pub" |', ONBOARD)
 
     def test_known_failures_name_their_cause(self):
-        account = section(ONBOARD, "# --- Account and keys", 'uid=$(id -u "$account")')
+        account = section(ONBOARD, "# --- Account", 'uid=$(id -u "$account")')
+        shell = section(ONBOARD, "# --- Shell and keys", "# The account writes its own key file")
         labels = "home=/home/svc_ansible\n" + section(ONBOARD, "if command -v selinuxenabled", "# --- Password")
-        password = section(ONBOARD, "# --- Password", "# --- sudo")
-        rights = section(ONBOARD, 'rights=$(sudo -l -U "$account")', "grep -q '(ALL : ALL) ALL'")
+        password = section(ONBOARD, "# --- Password", "# --- Report")
+        rights = ("sudo_state=unchanged\n" + function(ONBOARD, "refuse")
+                  + section(ONBOARD, 'rights=$(sudo -l -U "$account")', "grep -q '(ALL : ALL) ALL'"))
         cases = [
             (account, {"getent": "exit 2", "useradd": 'echo "useradd: group svc_ansible exists" >&2; exit 9'}, {},
              "useradd could not create svc_ansible; if a group named svc_ansible exists already, resolve that by hand"),
-            (account, {"getent": 'echo "svc_ansible:x:1001:1001::/home/svc_ansible:/bin/sh"', "id": "echo 1001",
-                       "usermod": "exit 6"}, {},
+            (shell, {"getent": 'echo "svc_ansible:x:1001:1001::/home/svc_ansible:/bin/sh"', "usermod": "exit 6"}, {},
              "usermod could not set svc_ansible's shell to /bin/bash; is it a local account?"),
             (labels, {"selinuxenabled": "exit 0", "restorecon": "exit 1"}, {},
              "restorecon could not restore the SELinux labels of /home/svc_ansible/.ssh"),
@@ -614,8 +666,10 @@ class OnboardScriptTests(AddTargetInfoMixin, unittest.TestCase):
 
     def test_the_checks_come_before_the_drop_in_is_applied(self):
         # The groups are read before the drop-in is written, and every check before the reload.
+        # Only then does the account itself change: its shell, its keys and its password.
         steps = ('groups=$(id -nG "$account")', 'install -o root -g root -m 0600 "$work/dropin"',
-                 "problem=$(ssh_problem)", "if ! apply_ssh")
+                 "problem=$(ssh_problem)", "if ! apply_ssh", 'usermod -s /bin/bash "$account"',
+                 'mv -f "$staged" "$1/.ssh/authorized_keys"', "chpasswd -e")
         order = [ONBOARD.index(step) for step in steps]
         self.assertEqual(order, sorted(order))
 
@@ -732,6 +786,198 @@ class OnboardScriptTests(AddTargetInfoMixin, unittest.TestCase):
                                    f"{TEST_NET}.12 {TEST_NET}.13", f"{TEST_NET}.13", fingerprint)
         self.assertAddTargetAdds("host: lab-vm (AlmaLinux 9.8)\n" + "\n".join(lines) + "\n", key,
                                  f"lab-vm ansible_host={TEST_NET}.13")
+
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+class WholeScriptTests(unittest.TestCase):
+    """onboard-linux.sh from start to end: its paths lead into the test's folder, and root's tools are stand-ins."""
+
+    POLICY = ("port 22\nauthenticationmethods publickey\npasswordauthentication no\nkbdinteractiveauthentication no\n"
+              "pubkeyauthentication yes\nauthorizedkeysfile .ssh/authorized_keys\n"
+              "pubkeyacceptedalgorithms rsa-sha2-512,rsa-sha2-256\n")
+    OTHER_HASH = "$6$othersalt$" + "b" * 86
+    COMMANDS = {
+        "id": 'case "$*" in -u) echo 0 ;; "-u "*) grep "^$2:" "$R/etc/passwd" | cut -d: -f3 ;; *) echo svc_ansible ;; esac',
+        "getent": 'grep "^$2:" "$R/etc/$1" || exit 2',
+        "useradd": 'echo "svc_ansible:x:1001:1001::$R/home/svc_ansible:/bin/bash" >>"$R/etc/passwd"\n'
+                   'echo "svc_ansible:!:20000:::::" >>"$R/etc/shadow"; mkdir -m 0700 "$R/home/svc_ansible"',
+        "usermod": 'echo "usermod $*" >>"$R/log"',
+        "chpasswd": 'IFS=: read -r name hash; echo "$name:$hash:20448:::::" >"$R/etc/shadow"; echo 2099-01-01 >"$R/expires"',
+        "chage": '[ "$*" = "--iso8601 -l svc_ansible" ] && printf "Password expires\\t\\t: %s\\n" "$(cat "$R/expires")"',
+        "runuser": 'shift 3; exec "$@"',
+        # sudo -l prints a line per rule; -n works only where a rule needs no password.
+        "sudo": 'case "$1" in -l) sed -n "s/^svc_ansible ALL=(ALL:ALL) ALL/    (ALL : ALL) ALL/p; s/^svc_ansible ALL=(ALL)/    (ALL)/p"'
+                ' "$R"/etc/sudoers.d/* ;; *) grep -q NOPASSWD "$R"/etc/sudoers.d/* ;; esac',
+        # -cqf checks the guide's rule alone; -cq checks everything, and another file can be wrong.
+        "visudo": '[ "$1" = -cqf ] || [ ! -e "$R/broken-sudoers" ]',
+        "sshd": '[ "$1" = -t ] || printf "%s" "$POLICY"',
+        "systemctl": '[ "$2" = --quiet ] || echo active',
+        # Only root may give a file away.
+        "install": '[ "$1" != -o ] || shift 4; exec /usr/bin/install "$@"',
+        "chown": "exit 0",
+        "stat": 'echo "svc_ansible $(/usr/bin/stat -Lc %a "$3")"',
+        "selinuxenabled": "exit 1",
+        "hostname": '[ "$1" = -I ] && echo "$ADDRESS" || echo lab-alma',
+        "ip": 'echo "x dev eth0 src $ADDRESS uid 0"',
+        "rpm": "exit 0",
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.keys.cleanup)
+        for name in ("service", "other tool"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", name,
+                            "-f", str(Path(cls.keys.name, name))], check=True)
+
+    def key(self, name):
+        return Path(self.keys.name, name + ".pub").read_text()
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for folder in ("etc/ssh/sshd_config.d", "etc/sudoers.d", "home", "var/log"):
+            (self.root / folder).mkdir(parents=True)
+        self.write("etc/os-release", 'ID="almalinux"\nVERSION_ID="9.9"\nPRETTY_NAME="AlmaLinux 9.9"\n')
+        self.write("etc/ssh/sshd_config", f"Include {self.root}/etc/ssh/sshd_config.d/*.conf\n")
+        self.write("etc/sudoers.d/README", "")
+        for name in ("etc/passwd", "etc/shadow", "log"):
+            self.write(name, "")
+        self.write("expires", "never\n")
+        shutil.copy(Path(self.keys.name, "service.pub"), self.root / "etc/ssh/ssh_host_rsa_key.pub")
+
+    def write(self, name, text):
+        (self.root / name).write_text(text)
+
+    def existing_account(self, uid=1005):
+        """An svc_ansible that another tool logs in to, with a key, a password and a shell of its own."""
+        home = self.root / "home/svc_ansible"
+        (home / ".ssh").mkdir(parents=True, mode=0o700)
+        self.write("home/svc_ansible/.ssh/authorized_keys", self.key("other tool"))
+        self.write("etc/passwd", f"svc_ansible:x:{uid}:{uid}::{home}:/bin/sh\n")
+        self.write("etc/shadow", f"svc_ansible:{self.OTHER_HASH}:20000:::::\n")
+
+    def login(self):
+        """What the other user of the account logs in with, and whether its shell was changed."""
+        return [(self.root / name).read_text() for name in ("home/svc_ansible/.ssh/authorized_keys", "etc/shadow", "log")]
+
+    def run_script(self, password_hash="", policy=POLICY):
+        script = ONBOARD
+        for path in ("/etc/os-release", "/etc/ssh/", "/etc/sudoers.d/", "/var/log/"):
+            script = script.replace(path, f"{self.root}{path}")
+        self.assertIn("/usr/sbin/sshd", script)
+        result = run_bash(script.replace("/usr/sbin/sshd", "sshd"), stand_ins(self.root, self.COMMANDS),
+                          {"R": str(self.root), "POLICY": policy, "ADDRESS": f"{TEST_NET}.12", "TMPDIR": str(self.root),
+                           "ONBOARD_PUBLIC_KEYS": self.key("service"), "ONBOARD_PASSWORD_HASH": password_hash,
+                           "ONBOARD_CONTROLLER_ADDRESS": f"{TEST_NET}.5"})
+        return result.returncode, result.stdout.replace(str(self.root), "").splitlines(), result.stderr
+
+    def test_a_refused_account_keeps_its_keys_password_and_shell(self):
+        rule = "etc/sudoers.d/50-other-tool"
+        cases = {
+            "passwordless sudo": (lambda: self.write(rule, "svc_ansible ALL=(ALL) NOPASSWD: ALL\n"), {},
+                                  "can use sudo without its password, and another tool may rely on that. "
+                                  "Its keys and password were not changed."),
+            "a system account": (lambda: self.existing_account(uid=987), {}, "exists with the system UID 987,"),
+            # getent passwd knows it, and nothing on this machine can change its password or shell.
+            "a directory service": (lambda: self.write("etc/shadow", ""), {}, "is not in this machine's /etc/shadow, as when it "
+                                    "comes from a directory service such as Active Directory"),
+            "a shell there": (lambda: self.write("etc/shadow", ""), {"password_hash": ""}, "is not in this machine's /etc/shadow"),
+            "broken sudoers": (lambda: self.write("broken-sudoers", ""), {}, "The error is not in the guide's rule; sudo visudo -c "
+                               "names the file."),
+            "AllowUsers": (lambda: None, {"policy": self.POLICY + "allowusers azadmin\n"}, "AllowUsers does not list svc_ansible"),
+            "no Include": (lambda: self.write("etc/ssh/sshd_config", "Port 22\n"), {}, "does not include sshd_config.d"),
+        }
+        for name, (prepare, options, reason) in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                self.existing_account() if name != "a system account" else None
+                prepare()
+                before = self.login()
+                status, lines, stderr = self.run_script(**{"password_hash": HASH, **options})
+                self.assertEqual(status, 1, stderr)
+                self.assertTrue(lines[-1].startswith("RESULT: FAILED: "), lines)
+                self.assertIn(reason, lines[-1])
+                self.assertEqual(self.login(), before)
+                self.assertEqual(before[2], "")
+                self.assertFalse((self.root / "etc/ssh/sshd_config.d/70-ansible-lab.conf").exists())
+                # It gets no new rights either, and read after the other tool's passwordless
+                # rule, the guide's own would end that one.
+                self.assertFalse((self.root / "etc/sudoers.d/90-ansible-lab").exists())
+
+    def test_an_accepted_account_names_the_keys_it_loses(self):
+        self.existing_account()
+        status, lines, stderr = self.run_script(HASH)
+        self.assertEqual((status, lines[-1]), (0, "RESULT: OK"), stderr)
+        keys, shadow, log = self.login()
+        self.assertEqual((keys, shadow.split(":")[1], log), (self.key("service"), HASH, "usermod -s /bin/bash svc_ansible\n"))
+        account = next(i for i, line in enumerate(lines) if line.startswith("account: "))
+        self.assertEqual(lines[account], "account: svc_ansible present; authorized keys replaced:")
+        self.assertRegex(lines[account + 1], r"^  2048 SHA256:\S+ service \(RSA\)$")
+        self.assertRegex(lines[account + 2], r"^  removed: 2048 SHA256:\S+ other tool \(RSA\)$")
+        self.assertEqual(lines[account + 3], "password: set from PASSWORD_HASH, expires 2099-01-01")
+        # Again: the keys are right, so none goes.
+        status, lines, _ = self.run_script()
+        self.assertEqual(status, 0)
+        self.assertIn("account: svc_ansible present; authorized keys unchanged:", lines)
+        self.assertFalse([line for line in lines if "removed:" in line])
+
+    def test_an_account_of_a_directory_service_can_keep_the_password_it_has_there(self):
+        self.existing_account()
+        self.write("etc/shadow", "")
+        self.write("etc/passwd", (self.root / "etc/passwd").read_text().replace("/bin/sh", "/bin/bash"))
+        status, lines, stderr = self.run_script()
+        self.assertEqual((status, lines[-1]), (0, "RESULT: OK"), stderr)
+        self.assertIn("password: kept, in the directory service the account comes from", lines)
+
+    def test_a_key_file_without_an_end_is_not_copied_whole(self):
+        # Whoever has the account can plant a link to /dev/zero in place of its key file.
+        self.existing_account()
+        keys = self.root / "home/svc_ansible/.ssh/authorized_keys"
+        keys.unlink()
+        self.write("endless", self.key("other tool") + "#" * 200000)
+        keys.symlink_to(self.root / "endless")
+        size = {"ssh-keygen": f'case "$2" in */keys.before) wc -c <"$2" >"$R/size" ;; esac; exec {shutil.which("ssh-keygen")} "$@"'}
+        with unittest.mock.patch.dict(self.COMMANDS, size):
+            status, lines, stderr = self.run_script(HASH)
+        self.assertEqual((status, (self.root / "size").read_text()), (0, "65536\n"), stderr)
+        self.assertEqual(len([line for line in lines if line.startswith("  removed: ")]), 1)
+
+    def test_a_new_account_needs_nothing_from_an_earlier_one(self):
+        status, lines, stderr = self.run_script()
+        self.assertEqual((status, lines[-1]), (0, "RESULT: OK"), stderr)
+        self.assertIn("account: svc_ansible created; authorized keys replaced:", lines)
+        self.assertIn("password: NOT SET: sudo for svc_ansible will not work until you set it", lines)
+        self.assertEqual(self.login()[0], self.key("service"))
+
+    def test_a_password_that_expires_is_shown_and_one_that_has_expired_stops_the_run(self):
+        self.existing_account()
+        for expires, expected in (("never", "password: kept"), ("2099-12-31", "password: kept, expires 2099-12-31")):
+            with self.subTest(expires=expires):
+                self.write("expires", expires + "\n")
+                status, lines, stderr = self.run_script()
+                self.assertEqual(status, 0, stderr)
+                self.assertIn(expected, lines)
+        for expires in ("2026-01-31", "password must be changed"):
+            with self.subTest(expires=expires):
+                self.write("expires", expires + "\n")
+                status, lines, _ = self.run_script()
+                self.assertEqual(status, 1)
+                self.assertTrue(lines[-1].startswith("RESULT: FAILED: the password of svc_ansible has expired"), lines)
+                # The same hash again is enough: setting it restarts the days.
+                status, lines, stderr = self.run_script(self.OTHER_HASH)
+                self.assertEqual(status, 0, stderr)
+                self.assertIn("password: set from PASSWORD_HASH, expires 2099-01-01", lines)
+
+    def test_an_ssh_port_the_controller_does_not_use_is_named(self):
+        for ports, expected in ((("2222",), ["warning: SSH listens on port 2222 here, not on 22, the only port the guide's "
+                                             "controller uses"]), (("22",), []), (("2222", "22"), [])):
+            with self.subTest(ports=ports):
+                policy = self.POLICY.replace("port 22\n", "".join(f"port {port}\n" for port in ports))
+                status, lines, stderr = self.run_script(policy=policy)
+                self.assertEqual(status, 0, stderr)
+                self.assertEqual([line for line in lines if line.startswith("warning:")], expected)
 
 
 # sshd -T lines, the account's groups, then the reasons sshd would refuse it and the entries
@@ -860,6 +1106,28 @@ class PlaybookTests(AddTargetLineMixin, unittest.TestCase):
         [rendered] = self.render("cloud_init_data", [given])
         self.assertEqual(rendered, CLOUD_INIT_TEXT.rstrip().replace('"REPLACE_WITH_AUTOMATION_PUBLIC_KEY"', json.dumps(key)))
 
+    def test_bootstrap_checks_the_inventory_alias_before_gathering_facts(self):
+        check = playbook_task("Check the inventory name before connecting")
+        gather = playbook_task("Gather facts for the selected host")
+        self.assertIs(PLAYBOOK["gather_facts"], False)
+        self.assertLess(PLAYBOOK["pre_tasks"].index(check), PLAYBOOK["pre_tasks"].index(gather))
+        checks = check["ansible.builtin.assert"]["that"]
+        expression = " and ".join(f"({rule})" for rule in checks).replace("inventory_hostname", "test_alias")
+        cases = [("ip-192-0-2-5", True), ("i-0123456789abcdef0", True), ("prod-app", True),
+                 ("lab vm", False), ("Prod.", False), ("prod_enterprise_linux", False), ("127.0.0.1", False)]
+        self.assertEqual(self.render(f"({expression})", [{"test_alias": name} for name, _ in cases]),
+                         [accepted for _, accepted in cases])
+
+    def test_bootstrap_accepts_the_same_ubuntu_and_el_versions_as_the_lessons(self):
+        [rule] = playbook_task("Accept only the systems the lessons support")["ansible.builtin.assert"]["that"]
+        cases = [("Ubuntu", "24.04", True), ("Ubuntu", "24.10", False), ("Ubuntu", "22.04", False),
+                 ("AlmaLinux", "9.8", True), ("RedHat", "9.6", True), ("Rocky", "9.5", True),
+                 ("Rocky", "10.0", False), ("Amazon", "2023", False)]
+        variables = [{"ansible_facts": {"distribution": os_name, "distribution_version": version,
+                                        "distribution_major_version": version.split(".")[0]}}
+                     for os_name, version, _ in cases]
+        self.assertEqual(self.render(f"({rule})", variables), [accepted for _, _, accepted in cases])
+
     def test_the_access_check_reaches_the_same_verdicts_as_the_scripts(self):
         check = playbook_task("Check that DenyUsers, AllowUsers, DenyGroups and AllowGroups let svc_ansible in")
         self.assertEqual(check["ansible.builtin.assert"]["that"], ["bootstrap_access_refused | length == 0"])
@@ -938,6 +1206,37 @@ class PlaybookTests(AddTargetLineMixin, unittest.TestCase):
         rendered = self.render("{'usable': (" + condition + "), 'min_rsa': bootstrap_min_rsa | int}", given)
         self.assertEqual([(case["usable"], case["min_rsa"]) for case in rendered],
                          [(can_log_in, size) for _lines, _keys, can_log_in, size in cases])
+
+    def test_an_account_another_tool_may_use_is_refused_before_anything_changes(self):
+        # Before the first task that replaces its password or keys, as in onboard-linux.sh.
+        before = [task["name"] for task in PLAYBOOK["pre_tasks"]]
+        for name in ("Look for an svc_ansible that is here already", "Read the sudo rights it has",
+                     "Refuse a system account, and one that needs no password for sudo"):
+            self.assertIn(name, before)
+        refuse = playbook_task("Refuse a system account, and one that needs no password for sudo")
+        heading = re.search(r'See "([^"]+)" in (\S+)\.$', refuse["ansible.builtin.assert"]["fail_msg"])
+        self.assertIn(heading[1], re.findall(r"^#+ (.+)$", (ROOT / heading[2]).read_text().replace("`", ""), re.M))
+        rights = "User svc_ansible may run the following commands on lab-alma:\n    "
+        # The account's passwd entry as getent returns it, its rights, then whether the play stops.
+        cases = [
+            (None, "User svc_ansible is not allowed to run sudo on lab-alma.", False),
+            (["x", "1001", "1001", "", "/home/svc_ansible", "/bin/bash"], rights + "(ALL : ALL) ALL", False),
+            (["x", "1001", "1001", "", "/home/svc_ansible", "/bin/sh"], "User svc_ansible is not allowed to run sudo on lab-alma.", False),
+            (["x", "987", "987", "", "/var/lib/svc_ansible", "/bin/sh"], rights + "(ALL : ALL) ALL", True),
+            (["x", "1001", "1001", "", "/home/svc_ansible", "/bin/bash"], rights + "(ALL) NOPASSWD: ALL", True),
+            (["x", "1001", "1001", "", "/home/svc_ansible", "/bin/bash"], "Matching Defaults entries for svc_ansible on lab-alma:\n"
+             "    !authenticate\n\n" + rights + "(ALL) ALL", True),
+        ]
+        tasks = [dict(refuse, name=f"case {index}", ignore_errors=True, register=f"bootstrap_case{index}",
+                      vars={"ansible_facts": {"getent_passwd": {"svc_ansible": entry}},
+                            "bootstrap_uid": PLAYBOOK["vars"]["bootstrap_uid"], "bootstrap_sudo_before": {"stdout": stdout}})
+                 for index, (entry, stdout, _stops) in enumerate(cases)]
+        results = ", ".join(f"bootstrap_case{index}.failed" for index in range(len(tasks)))
+        with tempfile.TemporaryDirectory() as work:
+            tasks.append({"name": "Save the results", "ansible.builtin.copy": {
+                "content": "{{ [" + results + "] | to_json }}", "dest": f"{work}/results.json", "mode": "0600"}})
+            self.run_play(tasks, work)
+            self.assertEqual(json.loads(Path(work, "results.json").read_text()), [stops for *_, stops in cases])
 
     def test_the_sudo_check_refuses_another_accounts_password(self):
         # The assert as the play runs it: its regular expression's doubled backslashes are the

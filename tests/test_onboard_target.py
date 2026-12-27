@@ -12,8 +12,11 @@ import time
 import unittest
 from pathlib import Path
 
+from test_update_controller import load
+
 
 ROOT = Path(__file__).resolve().parents[1]
+move = load("move-target")
 WRAPPER = ROOT / "controller" / "onboard-target.sh"
 ONBOARD = ROOT / "onboard" / "existing" / "onboard-linux.sh"
 BASH = shutil.which("bash") or "/bin/bash"
@@ -29,7 +32,12 @@ REPORT = ("host: lab-alma (AlmaLinux 9.8)\r\npassword: set from PASSWORD_HASH\r\
           "  sudo bash controller/add-target.sh --from-info\r\nthen paste these lines and press Ctrl-D:\r\n"
           f"name=lab-alma\r\naddress={REPORTED}\r\ngroup=enterprise_linux\r\nfingerprint={FINGERPRINT}\r\n")
 
-FAKE_SSH = r'''#!/bin/bash
+# FAKE_FAULTS holds words such as login:ADDRESS: that machine, and no other, has that fault.
+FAULT = r'''
+fault() { local kind=$1 word; shift; for word in ${FAKE_FAULTS:-}; do [[ $word != "$kind:"* || " ${*//@/ } " != *" ${word#*:} "* ]] || return 0; done; return 1; }
+'''
+
+FAKE_SSH = r'''#!/bin/bash''' + FAULT + r'''
 # Stands in for ssh: logs its arguments and plays the machine's part.
 printf '%s\n' "$*" >> "$FAKE_LOG/ssh"
 command=${!#}
@@ -38,11 +46,15 @@ case "$*" in
 esac
 case "$command" in
   *"mktemp -d"*)
-    [ -z "${FAKE_LOGIN_FAILS:-}" ] || exit 255
+    ! fault login "$@" || { echo "ssh: connect to host port 22: Connection refused" >&2; exit 255; }
+    ! fault full "$@" || { echo "mktemp: failed to create directory: No space left on device" >&2; exit 1; }
     [[ "$command" == *"mktemp -d /tmp/ansible-onboard.XXXXXXXXXX"* ]] || exit 2
     if [ -n "${FAKE_REMOTE_DIR:-}" ]; then printf '%s\r\n' "$FAKE_REMOTE_DIR"; else mkdir -p "$FAKE_LOG/remote" && printf '%s\r\n' /tmp/ansible-onboard.aB01234567; fi ;;
   *"sudo bash onboard-linux.sh"*)
     printf '%s' "$FAKE_REPORT"
+    ! fault script "$@" || { printf 'RESULT: FAILED: AllowUsers does not list svc_ansible\r\n\r\n'; exit 1; }
+    ! fault lost "$@" || { printf '[sudo] password for labadmin: '; echo "client_loop: send disconnect: Broken pipe" >&2; exit 255; }
+    ! fault cleanup "$@" || { printf 'RESULT: OK\r\n'; exit 1; }
     printf 'RESULT: %s\r\n' "${FAKE_RESULT:-OK}"
     [ "${FAKE_RESULT:-OK}" = OK ] || exit 1 ;;
   *"rm -rf"*) exit 2 ;;
@@ -70,7 +82,7 @@ fi
 exec "$REAL_SSH_KEYGEN" "$@"
 '''
 
-FAKE_SUDO = r'''#!/bin/bash
+FAKE_SUDO = r'''#!/bin/bash''' + FAULT + r'''
 # sudo cat KEY prints the service key; sudo bash add-target.sh logs options and input.
 if [ "$1" = cat ]; then
   [ -z "${FAKE_NO_KEY:-}" ] || exit 1
@@ -81,9 +93,22 @@ if [ "$1" = python3.12 ]; then
   printf '%s\n' "$*" >> "$FAKE_LOG/check"
   exit "${FAKE_SELECTION_STATUS:-0}"
 fi
+# sudo -u OWNER -- COMMAND: another administrator looks into the lab folder as its owner.
+if [ "$1 $3" = "-u --" ]; then
+  printf '%s\n' "$*" >> "$FAKE_LOG/as-owner"
+  shift 3
+  exec "$@"
+fi
 printf '%s\n' "$*" >> "$FAKE_LOG/sudo"
 cat >> "$FAKE_LOG/add-target-input"
 printf -- '---\n' >> "$FAKE_LOG/add-target-input"
+if fault add "$@"; then
+  echo "Using name=lab-alma group=enterprise_linux"
+  echo "lab-alma: retained host_vars found. Checking the destination. Review account settings before Ping."
+  echo "Connection conflict for lab-alma. Check host_vars and group_vars." >&2
+  echo "a hint in the next line"
+  exit 1
+fi
 echo "Enrollment added lab-alma"
 echo "Added by the simulated add-target.sh"
 exit "${FAKE_ADD_STATUS:-0}"
@@ -139,11 +164,31 @@ class OnboardTargetTests(unittest.TestCase):
         path = self.log / name
         return path.read_text() if path.exists() else ""
 
+    def lab_folder(self, *lines, prod=False):
+        """A lab folder of this account with these lines in lab.ini, and with Prod and All as the setup makes them."""
+        lab = Path(self.directory.name) / "lab"
+        inventories = lab / "inventories"
+        inventories.mkdir(parents=True, exist_ok=True)
+        inventories.chmod(0o750)
+        text = (ROOT / "inventories/lab.ini.example").read_text()
+        text = "".join(line for line in text.splitlines(keepends=True) if " ansible_host=" not in line)
+        (inventories / "lab.ini").write_text(text.replace("[ubuntu]\n", "\n".join(["[ubuntu]", *lines, ""]), 1))
+        if prod:
+            (inventories / "prod.ini").write_text(move.PROD)
+            move.links(inventories / "all", create=True)
+        for file in inventories.glob("*.ini"):
+            file.chmod(0o640)
+        return lab
+
     def test_one_machine_is_prepared_and_added_with_the_typed_address(self):
         status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password")
         self.assertEqual(status, 0, output)
         self.assertIn(f"Prepared and in the inventory: labadmin@{FIRST}", output)
-        self.assertIn("sudo python3.12 controller/lab-sudo.py", output)
+        # Every machine but the first finds the password in Semaphore already. The last sudo of the run is announced.
+        self.assertEqual(output.splitlines()[-3:], [
+            "Checking which machines Ping selects, which needs sudo here:",
+            "Next, only if Semaphore does not have the sudo password yet: sudo python3.12 controller/lab-sudo.py",
+            "Then run the Ping and Baseline preview templates."])
         # add-target.sh gets the machine's name, group and fingerprint as data, and the address typed here.
         self.assertEqual(self.logged("sudo").split()[-3:], ["--from-info", "--address", f"{FIRST}"])
         self.assertEqual(self.logged("add-target-input"),
@@ -272,6 +317,20 @@ class OnboardTargetTests(unittest.TestCase):
         self.assertIn(f" labadmin@{address} ", self.logged("ssh"))
         self.assertEqual(self.logged("sudo").split()[-3:], ["--from-info", "--address", address])
 
+    def test_an_entra_id_login_keeps_its_own_at_sign(self):
+        login, address = "first.last@corp.example", ":".join(("2001", "db8", "", "5"))
+        for target, given, copied_to in ((FIRST, FIRST, f"{login}@{FIRST}"), (address, address, f"{login}@[{address}]")):
+            with self.subTest(target=target):
+                status, output = self.run_wrapper(f"{login}@{target}", "--keep-password")
+                self.assertEqual(status, 0, output)
+                self.assertIn(f"Prepared and in the inventory: {login}@{target}", output)
+                self.assertEqual(self.logged("sudo").split()[-3:], ["--from-info", "--address", given])
+                self.assertIn(f" {copied_to}:/tmp/ansible-onboard.aB01234567/", self.logged("scp"))
+        self.assertIn("Repeated address", self.run_wrapper(f"{login}@{FIRST}", f"labadmin@{FIRST}", "--keep-password")[1])
+        # Some organizations use employee numbers.
+        self.assertEqual(self.run_wrapper(f"4711@corp.example@{FIRST}", "--keep-password")[0], 0)
+        self.assertEqual(self.run_wrapper(f"-oProxyCommand=x@{FIRST}", "--keep-password")[0], 2)
+
     def test_an_unknown_host_is_asked_for_its_rsa_key_and_a_known_one_is_not(self):
         self.run_wrapper(f"labadmin@{FIRST}", "--keep-password")
         self.assertIn("HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256", self.logged("ssh"))
@@ -300,10 +359,29 @@ class OnboardTargetTests(unittest.TestCase):
                          ["--from-info", "--address", f"{FIRST}", "--name", "lab-rocky", "--lab-dir", "/srv/ansible-lab"])
         self.assertNotIn("name=", self.logged("add-target-input"))
 
+    def test_reserved_aliases_stop_before_ssh_even_without_prod(self):
+        for name in ("localhost", "127.0.0.1", "ALL", "ungrouped", "LAB.", "ubuntu", "enterprise_linux",
+                     "Prod", "prod_ubuntu", "PROD_ENTERPRISE_LINUX.."):
+            with self.subTest(name=name):
+                status, output = self.run_wrapper(f"ubuntu@{FIRST}", "--name", name, "--keep-password",
+                                                  FAKE_NO_KEY="1")
+                self.assertEqual(status, 2, output)
+                self.assertIn("Reserved inventory name", output)
+                for program in ("ssh", "scp", "sudo"):
+                    self.assertEqual(self.logged(program), "")
+
+    def test_cloud_aliases_pass_to_add_target_unchanged(self):
+        for alias in ("ip-192-0-2-5", "i-0123456789abcdef0", "Prod-web"):
+            with self.subTest(alias=alias):
+                status, output = self.run_wrapper(f"ubuntu@{FIRST}", "--keep-password", "--name", alias)
+                self.assertEqual(status, 0, output)
+                self.assertEqual(self.logged("sudo").split()[-2:], ["--name", alias])
+
     def test_the_password_is_asked_once_and_only_its_hash_travels(self):
         status, output = self.run_wrapper(f"labadmin@{FIRST}", f"ops@{SECOND}", typed=[PASSWORD, PASSWORD])
         self.assertEqual(status, 0, output)
         self.assertEqual(output.count("Sudo password for svc_ansible"), 1)
+        self.assertIn("If Semaphore has it already, type exactly that one. For the first machine choose it now,", output)
         stored = (self.log / "remote" / "sudo-password.hash")
         self.assertRegex(stored.read_text().strip(), r"^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$")
         self.assertEqual(stored.stat().st_mode & 0o777, 0o600)
@@ -391,21 +469,89 @@ class OnboardTargetTests(unittest.TestCase):
                 self.assertEqual(self.logged("scp"), "")
                 self.assertNotIn("onboard-linux.sh", self.logged("ssh"))
 
-    def test_each_machine_is_reported_and_one_failure_fails_the_run(self):
-        status, output = self.run_wrapper(f"labadmin@{FIRST}", f"labadmin@{SECOND}", "--keep-password", FAKE_ADD_STATUS="2")
+    def test_the_last_lines_name_each_machine_that_is_not_finished_and_why(self):
+        login, full, script, lost, cleanup, add = (f"{NET}.{number}" for number in range(21, 27))
+        machines = [f"labadmin@{address}" for address in (login, full, FIRST, script, lost, cleanup, add)]
+        status, output = self.run_wrapper(
+            *machines, "--keep-password",
+            FAKE_FAULTS=f"login:{login} full:{full} script:{script} lost:{lost} cleanup:{cleanup} add:{add}")
         self.assertEqual(status, 1, output)
-        self.assertIn("is prepared, but add-target.sh did not add it", output)
-        self.assertIn(f"Not finished: labadmin@{FIRST} labadmin@{SECOND}", output)
+        # The last lines of standard output; standard error follows them here.
+        self.assertEqual(output[output.index("Prepared and in the inventory:"):].splitlines()[:10], [
+            f"Prepared and in the inventory: labadmin@{FIRST}",
+            f"Added or trust repaired: labadmin@{FIRST}",
+            f"Prepared only: labadmin@{add}",
+            "Checking which machines Ping selects, which needs sudo here:",
+            f"Not finished: labadmin@{login}: could not log in; SSH's message is above, under === labadmin@{login}",
+            f"Not finished: labadmin@{full}: could not make a folder in its /tmp; the message is above, under === labadmin@{full}",
+            f"Not finished: labadmin@{script}: AllowUsers does not list svc_ansible",
+            # The last line there would be sudo's prompt, which is no reason.
+            f"Not finished: labadmin@{lost}: lost the connection; SSH's message is above, under === labadmin@{lost}",
+            f"Not finished: labadmin@{cleanup}: could not remove /tmp/ansible-onboard.aB01234567 there",
+            f"Not finished: labadmin@{add}: prepared, but not added: Connection conflict for lab-alma. "
+            "Check host_vars and group_vars."])
+        self.assertIn(f"Logged in to labadmin@{full}, but could not make a folder in its /tmp", output)
+        self.assertNotIn(f"Could not log in to labadmin@{full}", output)
         self.assertEqual(len(self.logged("sudo").splitlines()), 2)
 
     def test_a_login_or_copy_failure_moves_on_to_the_next_machine(self):
-        status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password", FAKE_LOGIN_FAILS="1")
+        status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password", FAKE_FAULTS=f"login:{FIRST}")
         self.assertEqual((status, self.logged("scp")), (1, ""), output)
-        self.assertIn(f"Could not log in to labadmin@{FIRST}.", output)
+        self.assertIn(f"Could not log in to labadmin@{FIRST}; SSH's message above says why.", output)
+        # Only an address that SSH knows can have a key that changed.
+        self.assertNotIn("identification has changed", output)
+        self.assertNotIn("ssh-keygen -R", output)
         status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password", FAKE_SCP_FAILS="1")
         self.assertEqual(status, 1, output)
-        self.assertIn(f"Could not copy the script to labadmin@{FIRST}.", output)
+        self.assertIn(f"Could not copy the script to labadmin@{FIRST}; scp's message above says why, such as a full disk.", output)
+        self.assertIn(f"Not finished: labadmin@{FIRST}: could not copy the script to it; scp's message is above, "
+                      f"under === labadmin@{FIRST}\n", output)
         self.assertEqual(self.logged("sudo"), "")
+
+    def test_a_changed_host_key_comes_with_both_commands_when_the_inventory_lists_the_address(self):
+        (self.log / "known").write_text(f"{FIRST}\n")
+        failed = f"Could not log in to labadmin@{FIRST}; SSH's message above says why."
+
+        def hint(lab, **extra):
+            status, output = self.run_wrapper(f"labadmin@{FIRST}", "--keep-password", "--lab-dir", str(lab),
+                                              FAKE_FAULTS=f"login:{FIRST}", **extra)
+            self.assertEqual(status, 1, output)
+            lines = output.splitlines()
+            return lines[lines.index(failed) + 1:lines.index(f"  ssh-keygen -R {FIRST}") + 1]
+
+        # Another address, a comment and a longer address that only starts alike do not count.
+        lab = self.lab_folder(f"other ansible_host={SECOND}", f"#old ansible_host={FIRST}", f"longer ansible_host={FIRST}0")
+        self.assertEqual(hint(lab), [
+            "When it says that the host's identification has changed, and a new machine has this address now, run this and "
+            "start again:", f"  ssh-keygen -R {FIRST}"])
+        self.lab_folder(f"other ansible_host={SECOND}", f"az-role ansible_host={FIRST}")
+        listed = [f"When it says that the host's identification has changed: the inventory lists {FIRST} as az-role.",
+                  "If az-role is gone or was rebuilt, run this and start again, with --name az-role where the name should stay:",
+                  f"  sudo bash controller/remove-target.sh --name az-role --lab-dir {lab}", f"  ssh-keygen -R {FIRST}"]
+        self.assertEqual(hint(lab), listed)
+        self.assertEqual(self.logged("as-owner"), "")
+        # Another administrator cannot read the lab folder, so for that one its owner looks the address up.
+        (self.bin / "id").write_text('#!/bin/sh\ntest "$1" = -un && echo colleague || echo 1000\n')
+        (self.bin / "id").chmod(0o755)
+        self.assertEqual(hint(lab), listed)
+        self.assertRegex(self.logged("as-owner").splitlines()[-1], rf"^-u {lab.owner()} -- awk .*/inventories/lab\.ini$")
+
+    def test_with_prod_set_up_the_machines_that_joined_are_said_to_be_in_lab(self):
+        notice = "These machines are in Lab now, so scheduled Lab jobs reach them from the next run on. Move one that is in use to Prod:"
+        lab = self.lab_folder(f"other ansible_host={FIRST}0")
+        options = ("--keep-password", "--lab-dir", str(lab))
+        self.assertNotIn("Prod", self.run_wrapper(f"labadmin@{FIRST}", *options)[1])
+        self.lab_folder(f"other ansible_host={FIRST}0", prod=True)
+        status, output = self.run_wrapper(f"labadmin@{FIRST}", *options)
+        self.assertEqual((status, output.splitlines()[-4:]), (0, [
+            notice, f"  python3.12 -I controller/move-target.py --lab-dir {lab}",
+            f"Next, only if Semaphore does not have the sudo password yet: sudo python3.12 controller/lab-sudo.py --lab-dir {lab}",
+            "Then run the Ping and Baseline preview templates."]), output)
+        # One that joined is in Lab whatever became of the others, and none is when none joined.
+        status, output = self.run_wrapper(f"labadmin@{FIRST}", f"ops@{SECOND}", *options, FAKE_FAULTS=f"login:{SECOND}")
+        self.assertEqual(status, 1, output)
+        self.assertRegex(output, rf"(?m)^{re.escape(notice)}\n  python3\.12 .*\nNot finished: ops@{SECOND}: could not log in")
+        self.assertNotIn(notice, self.run_wrapper(f"labadmin@{FIRST}", *options, FAKE_FAULTS=f"login:{FIRST}")[1])
 
     def test_arguments_are_checked_before_anything_runs(self):
         cases = {
@@ -416,6 +562,9 @@ class OnboardTargetTests(unittest.TestCase):
             (f"lab admin@{FIRST}",): "Give each machine as ADMIN@ADDRESS",
             (f"labadmin@{FIRST};id",): "Give each machine as ADMIN@ADDRESS",
             (f"{FIRST}",): "Give each machine as ADMIN@ADDRESS",
+            (f"a@b@c@{FIRST}",): "Give each machine as ADMIN@ADDRESS",
+            (f"labadmin@{FIRST}:2222",): "The guide reaches SSH on port 22 only; give the address without a port",
+            ("labadmin@lab.example.test:22",): "The guide reaches SSH on port 22 only",
             (f"svc_ansible@{FIRST}",): "not as svc_ansible",
             (f"labadmin@{FIRST}", "--bogus"): "Unknown option: --bogus",
             (f"labadmin@{FIRST}", "--name"): "--name needs a value.",

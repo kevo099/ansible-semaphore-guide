@@ -13,7 +13,7 @@
 # the host-key fingerprints to compare with ssh-keyscan from the controller, and
 # the lines to paste into controller/add-target.sh --from-info there to add this VM.
 #
-# Supported: Ubuntu 24.04, AlmaLinux, Rocky Linux and RHEL 9.
+# Supported: Ubuntu 24.04, AlmaLinux, Oracle Linux, Rocky Linux and RHEL 9.
 
 # Run Command starts scripts with /bin/sh, which is dash on Ubuntu.
 if [ -z "${BASH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi
@@ -183,8 +183,8 @@ fi
 . /etc/os-release
 case "${ID:-}:${VERSION_ID:-}" in
   ubuntu:24.04) family=debian; ssh_unit=ssh ;;
-  almalinux:9*|rocky:9*|rhel:9*) family=el; ssh_unit=sshd ;;
-  *) fail "supported systems are Ubuntu 24.04 and AlmaLinux, Rocky Linux or RHEL 9, not ${PRETTY_NAME:-unknown}" ;;
+  almalinux:9*|rocky:9*|rhel:9*|ol:9*) family=el; ssh_unit=sshd ;;
+  *) fail "supported systems are Ubuntu 24.04 and AlmaLinux, Oracle Linux, Rocky Linux or RHEL 9, not ${PRETTY_NAME:-unknown}" ;;
 esac
 
 # apt-get update takes the package lists' lock, which DPkg::Lock::Timeout does not
@@ -293,13 +293,17 @@ while IFS= read -r key; do
 done < "$work/keys"
 [ "$usable" -gt 0 ] || fail "none of the keys can log in to this SSH server; use an RSA 4096 key"
 
-# --- Account and keys --------------------------------------------------------
+# --- Account ------------------------------------------------------------------
+# Another tool may use an account that is here already. Its shell, keys and password
+# change last, once nothing below can refuse it any more.
 if getent passwd "$account" >/dev/null; then
   account_state=present
   uid=$(id -u "$account")
-  [ "$uid" -ge 1000 ] || fail "$account exists with system UID $uid; resolve that by hand"
-  if [ "$(getent passwd "$account" | cut -d: -f7)" != /bin/bash ]; then
-    usermod -s /bin/bash "$account" || fail "usermod could not set $account's shell to /bin/bash; is it a local account?"
+  [ "$uid" -ge 1000 ] ||
+    fail "$account exists with the system UID $uid, and a STIG allows system accounts no login shell. It was not changed. If nothing else uses it, delete it and its home folder with: sudo userdel -r $account; then run this again, which makes a new one"
+  if ! getent shadow "$account" >/dev/null &&
+     { [ -n "$PASSWORD_HASH" ] || [ "$(getent passwd "$account" | cut -d: -f7)" != /bin/bash ]; }; then
+    fail "$account is not in this machine's /etc/shadow, as when it comes from a directory service such as Active Directory, so its password and shell cannot be set here. It was not changed. To use it with the password it has, give it the shell /bin/bash in that service and leave the password out: --keep-password in the one command"
   fi
 else
   # useradd also makes a group of the same name, and stops if one exists already.
@@ -312,54 +316,6 @@ home=$(getent passwd "$account" | cut -d: -f6)
 [ -d "$home" ] || fail "$account has no home directory $home"
 # sshd compares these with AllowGroups and DenyGroups.
 groups=$(id -nG "$account") || fail "id could not list the groups of $account"
-
-# The account writes its own key file, so a link it planted cannot redirect root.
-if runuser -u "$account" -- cmp -s - "$home/.ssh/authorized_keys" < "$work/keys" 2>/dev/null; then
-  keys_state=unchanged
-else
-  # shellcheck disable=SC2016  # expanded by the account's own shell
-  runuser -u "$account" -- /bin/bash -c '
-    set -euo pipefail
-    umask 077
-    mkdir -p "$1/.ssh"
-    chmod 0700 "$1/.ssh"
-    [ ! -d "$1/.ssh/authorized_keys" ] || { echo "authorized_keys is a directory" >&2; exit 1; }
-    staged=$(mktemp "$1/.ssh/.authorized_keys.XXXXXX")
-    cat > "$staged"
-    chmod 0600 "$staged"
-    mv -f "$staged" "$1/.ssh/authorized_keys"' _ "$home" < "$work/keys" ||
-    fail "could not write $home/.ssh/authorized_keys as $account"
-  keys_state=replaced
-fi
-# SSH's StrictModes ignores keys in a writable home, .ssh or key file, so
-# enforce the modes even when the keys were already right.
-chmod go-w "$home"
-if ! { runuser -u "$account" -- chmod 0700 "$home/.ssh" &&
-        runuser -u "$account" -- chmod 0600 "$home/.ssh/authorized_keys"; }; then
-  fail "could not set the modes of $home/.ssh as $account; check who owns it"
-fi
-if [ "$(stat -Lc '%U %a' "$home/.ssh")" != "$account 700" ] ||
-   [ "$(stat -Lc '%U %a' "$home/.ssh/authorized_keys")" != "$account 600" ]; then
-  fail "$home/.ssh or its authorized_keys is not owned by $account; resolve that by hand"
-fi
-if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
-  restorecon -RF "$home/.ssh" || fail "restorecon could not restore the SELinux labels of $home/.ssh"
-fi
-
-# --- Password ----------------------------------------------------------------
-if [ -n "$PASSWORD_HASH" ]; then
-  if [ "$(getent shadow "$account" | cut -d: -f2)" = "$PASSWORD_HASH" ]; then
-    password_state="unchanged"
-  else
-    printf '%s:%s\n' "$account" "$PASSWORD_HASH" | chpasswd -e ||
-      fail "chpasswd could not set $account's password; is it a local account in /etc/shadow?"
-    password_state="set from PASSWORD_HASH"
-  fi
-elif [[ $(getent shadow "$account" | cut -d: -f2) == '$'* ]]; then
-  password_state="kept"
-else
-  password_state="NOT SET: sudo for $account will not work until you set it"
-fi
 
 # --- sudo: the account's own password, never NOPASSWD -------------------------
 cat > "$work/sudoers" <<'SUDOERS'
@@ -379,27 +335,27 @@ else
 fi
 chown root:root "$sudoers_file"
 chmod 0440 "$sudoers_file"
-if ! visudo -cq; then
+# A refusal takes the rule back: an account that stays another tool's gets no new rights, and
+# read after that tool's passwordless rule, this one would end it.
+refuse() {
   if [ "$sudo_state" = written ]; then
     if [ -e "$work/sudoers.before" ]; then cp -p "$work/sudoers.before" "$sudoers_file"; else rm -f "$sudoers_file"; fi
   fi
-  fail "the complete sudo configuration does not parse; this run's rule was taken back"
-fi
-rights=$(sudo -l -U "$account") || fail "sudo -l -U $account failed, so its rights cannot be checked; see the error output"
-grep -q '(ALL : ALL) ALL' <<<"$rights" || fail "$account does not have the (ALL : ALL) ALL rule; check /etc/sudoers.d"
-if grep -Eq 'NOPASSWD|!authenticate' <<<"$rights"; then
-  fail "a rule lets $account use sudo without its password; remove it (sudo -l -U $account shows it)"
+  fail "$*"
+}
+visudo -cq || refuse "the complete sudo configuration does not parse. The error is not in the guide's rule; sudo visudo -c names the file. Fix it and run this again"
+rights=$(sudo -l -U "$account") || refuse "sudo -l -U $account failed, so its rights cannot be checked; see the error output"
+grep -q '(ALL : ALL) ALL' <<<"$rights" || refuse "$account does not have the (ALL : ALL) ALL rule; check /etc/sudoers.d"
+if grep -Eq 'NOPASSWD|!authenticate' <<<"$rights" || runuser -u "$account" -- sudo -k -n /usr/bin/true >/dev/null 2>&1; then
+  refuse "$account can use sudo without its password, and another tool may rely on that. Its keys and password were not changed. If nothing else uses the account, find the rule with: sudo grep -rnE 'NOPASSWD|!authenticate' /etc/sudoers /etc/sudoers.d; remove it, or take $account out of the group it names, and run this again"
 fi
 if grep -Eq '(^|[[:space:],])(rootpw|targetpw|runaspw)([[:space:],]|$)' <<<"$rights"; then
-  fail "sudo asks for another account's password (rootpw, targetpw or runaspw), not $account's"
-fi
-if runuser -u "$account" -- sudo -k -n /usr/bin/true >/dev/null 2>&1; then
-  fail "$account can sudo without a password; remove the rule that grants it"
+  refuse "sudo asks for another account's password (rootpw, targetpw or runaspw), not $account's"
 fi
 
 # --- SSH: key only for this account, checked before any reload ---------------
 grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config ||
-  fail "/etc/ssh/sshd_config does not include sshd_config.d; add the drop-in by hand"
+  refuse "/etc/ssh/sshd_config does not include sshd_config.d; add the drop-in by hand"
 cat > "$work/dropin" <<'DROPIN'
 Match User svc_ansible
     AuthenticationMethods publickey
@@ -408,7 +364,7 @@ Match User svc_ansible
 Match all
 DROPIN
 if [ -L "$ssh_dropin" ] || { [ -e "$ssh_dropin" ] && [ ! -f "$ssh_dropin" ]; }; then
-  fail "$ssh_dropin is not a regular file; resolve that by hand"
+  refuse "$ssh_dropin is not a regular file; resolve that by hand"
 fi
 [ ! -e "$ssh_dropin" ] || cp -p "$ssh_dropin" "$work/dropin.before"
 if cmp -s "$work/dropin" "$ssh_dropin"; then
@@ -424,7 +380,7 @@ chmod 0600 "$ssh_dropin"
 restore_dropin() {
   if [ -e "$work/dropin.before" ]; then cp -p "$work/dropin.before" "$ssh_dropin"; else rm -f "$ssh_dropin"; fi
 }
-# Does the effective AuthorizedKeysFile include the file this script wrote?
+# Does the effective AuthorizedKeysFile include the file this script writes?
 reads_key_file() {
   local entry path entries
   read -r -a entries <<<"$(awk '$1 == "authorizedkeysfile" {$1 = ""; print}' <<<"$1")"
@@ -506,7 +462,7 @@ ssh_problem() {
 problem=$(ssh_problem)
 if [ -n "$problem" ]; then
   [ "$ssh_state" = unchanged ] || restore_dropin
-  fail "$problem; the previous drop-in was restored and SSH was not reloaded"
+  refuse "$problem; the previous drop-in was restored and SSH was not reloaded"
 fi
 
 # Reload a running server. On Ubuntu an active ssh.socket starts the server,
@@ -523,7 +479,7 @@ apply_ssh() {
 if ! apply_ssh >"$work/apply" 2>&1; then
   restore_dropin
   apply_ssh >/dev/null 2>&1 || true
-  fail "SSH did not apply the configuration: $(head -c 200 "$work/apply"); the previous drop-in was restored"
+  refuse "SSH did not apply the configuration: $(head -c 200 "$work/apply"); the previous drop-in was restored"
 fi
 # Report the settled state, not the moment of the reload.
 for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -536,14 +492,82 @@ else
   ssh_running="sshd.service $(systemctl is-active sshd.service || true)"
 fi
 
+# --- Shell and keys -----------------------------------------------------------
+if [ "$(getent passwd "$account" | cut -d: -f7)" != /bin/bash ]; then
+  usermod -s /bin/bash "$account" || fail "usermod could not set $account's shell to /bin/bash; is it a local account?"
+fi
+# The account writes its own key file, so a link it planted cannot redirect root.
+if runuser -u "$account" -- cmp -s - "$home/.ssh/authorized_keys" < "$work/keys" 2>/dev/null; then
+  keys_state=unchanged
+else
+  # Whoever holds a key that goes now is locked out, so the report names it. A link the account
+  # planted here could have no end, so read 64 KiB at most.
+  runuser -u "$account" -- head -c 65536 "$home/.ssh/authorized_keys" >"$work/keys.before" 2>/dev/null || true
+  # shellcheck disable=SC2016  # expanded by the account's own shell
+  runuser -u "$account" -- /bin/bash -c '
+    set -euo pipefail
+    umask 077
+    mkdir -p "$1/.ssh"
+    chmod 0700 "$1/.ssh"
+    [ ! -d "$1/.ssh/authorized_keys" ] || { echo "authorized_keys is a directory" >&2; exit 1; }
+    staged=$(mktemp "$1/.ssh/.authorized_keys.XXXXXX")
+    cat > "$staged"
+    chmod 0600 "$staged"
+    mv -f "$staged" "$1/.ssh/authorized_keys"' _ "$home" < "$work/keys" ||
+    fail "could not write $home/.ssh/authorized_keys as $account"
+  keys_state=replaced
+fi
+# SSH's StrictModes ignores keys in a writable home, .ssh or key file, so
+# enforce the modes even when the keys were already right.
+chmod go-w "$home"
+if ! { runuser -u "$account" -- chmod 0700 "$home/.ssh" &&
+        runuser -u "$account" -- chmod 0600 "$home/.ssh/authorized_keys"; }; then
+  fail "could not set the modes of $home/.ssh as $account; check who owns it"
+fi
+if [ "$(stat -Lc '%U %a' "$home/.ssh")" != "$account 700" ] ||
+   [ "$(stat -Lc '%U %a' "$home/.ssh/authorized_keys")" != "$account 600" ]; then
+  fail "$home/.ssh or its authorized_keys is not owned by $account; resolve that by hand"
+fi
+if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+  restorecon -RF "$home/.ssh" || fail "restorecon could not restore the SELinux labels of $home/.ssh"
+fi
+
+# --- Password ----------------------------------------------------------------
+if [ -n "$PASSWORD_HASH" ]; then
+  # Also when it is the hash the account has: that restarts the days a STIG lets a password last.
+  printf '%s:%s\n' "$account" "$PASSWORD_HASH" | chpasswd -e ||
+    fail "chpasswd could not set $account's password; is it a local account in /etc/shadow?"
+  password_state="set from PASSWORD_HASH"
+elif ! getent shadow "$account" >/dev/null; then
+  password_state="kept, in the directory service the account comes from"
+elif [[ $(getent shadow "$account" | cut -d: -f2) == '$'* ]]; then
+  password_state="kept"
+else
+  password_state="NOT SET: sudo for $account will not work until you set it"
+fi
+# Once the password has expired, SSH refuses the account's key too, and every job here fails.
+expires=$({ chage --iso8601 -l "$account" 2>/dev/null || true; } | sed -n 's/^Password expires[[:space:]]*: //p')
+if [ -n "$expires" ] && [ "$expires" != never ]; then
+  if [[ $expires != [0-9]* || $expires < $(date -u +%F) ]]; then
+    fail "the password of $account has expired, so it cannot log in, even with its key. Run this again and give the password, the same one if you like: that restarts its days"
+  fi
+  password_state+=", expires $expires"
+fi
+
 # --- Report -----------------------------------------------------------------
 note "host: $(hostname) (${PRETTY_NAME})"
 note "packages: $packages"
 note "account: $account $account_state; authorized keys $keys_state:"
 ssh-keygen -lf "$home/.ssh/authorized_keys" | cut -c1-110 | sed 's/^/  /'
+if [ -s "$work/keys.before" ]; then
+  awk 'NR == FNR {kept[$2]; next} !($2 in kept) {print "  removed: " substr($0, 1, 110)}' \
+    <(ssh-keygen -lf "$work/keys") <(ssh-keygen -lf "$work/keys.before" 2>/dev/null)
+fi
 note "password: $password_state"
 note "sudo: $sudoers_file $sudo_state; $account's own password is required"
 note "ssh: $ssh_dropin $ssh_state; $ssh_running; key only for $account, checked from $addr to ${#contexts[@]} local address and port pair(s)"
+[[ " ${ports[*]} " == *" 22 "* ]] ||
+  note "warning: SSH listens on port ${ports[*]} here, not on 22, the only port the guide's controller uses"
 while IFS= read -r entry; do
   note "warning: this check cannot evaluate \"$entry\"; make sure sshd lets $account in"
 done < <(awk '!seen[$0]++' "$work/unsure")
@@ -567,10 +591,9 @@ if [ -z "$target_address" ]; then
 fi
 rsa_fingerprint=$({ ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub 2>/dev/null || true; } | awk '{print $2}')
 info=() options=()
-# add-target.sh refuses localhost, Ansible's name for the controller, and group names:
-# Ansible's all and ungrouped and the guide's own. They count as unreadable here.
-case "$inventory_name" in localhost|all|ungrouped|lab|ubuntu|enterprise_linux) inventory_name= ;; esac
-if [[ "$inventory_name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+# Leave out the controller and group names reserved by add-target.sh.
+reserved='^(localhost|127[.]0[.]0[.]1|all|ungrouped|lab|ubuntu|enterprise_linux|prod|prod_ubuntu|prod_enterprise_linux)[.]*$'
+if [[ $inventory_name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ! ${inventory_name,,} =~ $reserved ]]; then
   info+=("name=$inventory_name")
 else
   options+=("--name with the name the inventory should use")

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -251,7 +252,8 @@ class AddTargetTests(unittest.TestCase):
                 self.assertEqual(self.state(), (INVENTORY, ""))
 
     def test_a_name_that_is_also_a_group_is_refused(self):
-        for name in ("lab", "ubuntu", "enterprise_linux", "all", "ungrouped"):
+        for name in ("lab", "ubuntu", "enterprise_linux", "all", "ungrouped", "Prod", "prod_ubuntu.",
+                     "prod_enterprise_linux", "LAB.."):
             with self.subTest(name=name):
                 result = self.add(name=name)
                 # A name given as an option needs no hint about the paste.
@@ -259,8 +261,19 @@ class AddTargetTests(unittest.TestCase):
                                  (1, f"{name} is also the name of an inventory group; choose another name.\n"))
                 self.assertEqual(self.state(), (INVENTORY, ""))
 
+    def test_cloud_aliases_are_not_confused_with_group_names(self):
+        for index, name in enumerate(("ip-192-0-2-5", "i-0123456789abcdef0", "Prod-app"), 5):
+            with self.subTest(name=name):
+                address = f"{TEST_NET}.{index}"
+                host = self.make_key(f"cloud-{index}")
+                result = self.add(name=name, address=address, fingerprint=host["fingerprint"], served=host)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"{name} ansible_host={address}\n", self.inventory.read_text())
+
     def test_an_address_listed_under_another_name_is_refused(self):
-        self.assertEqual(self.add().returncode, 0)
+        first = self.add()
+        self.assertEqual(first.returncode, 0)
+        self.assertNotIn("is in Lab now", first.stdout)  # There is no Prod here to move it to.
         before = self.state()
         result = self.add(name="lab-alma2")
         self.assertEqual(result.returncode, 1)
@@ -293,7 +306,8 @@ class AddTargetTests(unittest.TestCase):
             with self.subTest(label):
                 result = run()
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn(f"already lists {TEST_NET}.12 as lab-alma; edit it by hand instead.", result.stdout)
+                self.assertIn(f"already lists {TEST_NET}.12 as lab-alma. If lab-alma is an earlier machine at that address, "
+                              "retire it first: sudo bash controller/remove-target.sh --name lab-alma", result.stdout)
                 self.assertNotIn("Already present", result.stdout)
                 self.assertEqual(self.state(), added)
         # A line with settings of its own is for editing by hand.
@@ -301,15 +315,82 @@ class AddTargetTests(unittest.TestCase):
                                                    f"lab-alma ansible_host={TEST_NET}.12 ansible_port=2222"))
         result = self.paste(self.info(name="alma9-vm"))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(f"already lists {TEST_NET}.12 as lab-alma; edit it by hand instead.", result.stdout)
+        self.assertIn(f"already lists {TEST_NET}.12 as lab-alma. If lab-alma is an earlier machine", result.stdout)
 
-    def test_the_same_name_with_other_settings_is_refused(self):
+    def test_a_second_machine_with_the_same_host_name_is_offered_a_name_before_the_first_is_retired(self):
         self.assertEqual(self.add().returncode, 0)
         before = self.state()
-        result = self.add(address=f"{TEST_NET}.13")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("other settings", result.stdout)
+        second = dict(address=f"{TEST_NET}.13", fingerprint=self.other_key["fingerprint"], served=self.other_key)
+        result = self.add(**second)
+        self.assertEqual((result.returncode, result.stdout.splitlines()), (1, [
+            f"lab-alma is already the inventory name of {TEST_NET}.12. If this is another machine with the same host name, "
+            "give it a name of its own with --name. Nothing was changed on this controller.",
+            "If that line is an earlier machine's, retire it first: sudo bash controller/remove-target.sh --name lab-alma"]))
         self.assertEqual(self.state(), before)
+        # Pasted lines bring their own name, so there the way to another one takes a step more.
+        lines = self.info(address=second["address"], fingerprint=second["fingerprint"])
+        result = self.paste(lines, served=self.other_key)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        again = "For that, paste the lines again without the name= line and add --name NAME."
+        self.assertIn(again, result.stdout)
+        # The one command of Stage 2 passes the lines on itself, and says in its own words what to repeat.
+        self.assertNotIn(again, self.paste(lines, "--batch", served=self.other_key).stdout)
+        self.assertEqual(self.state(), before)
+        # What the first line says works, and the first machine stays.
+        self.assertEqual(self.add(name="lab-alma2", **second).returncode, 0)
+        self.assertIn(f"\nlab-alma ansible_host={TEST_NET}.12\nlab-alma2 ansible_host={TEST_NET}.13\n", self.state()[0])
+        # A line without an address of its own is for editing by hand.
+        self.inventory.write_text(INVENTORY.replace("[ubuntu]\n", "[ubuntu]\nlab-alma ansible_port=22\n"))
+        self.assertIn("Inventory already contains lab-alma with other settings; edit it by hand instead.", self.add().stdout)
+
+    def test_a_host_key_the_inventory_knows_under_another_name_is_refused(self):
+        # A key that only the trust file still has, as after remove-target.sh --keep-key, stops nothing.
+        self.known_hosts.write_text(f"{TEST_NET}.99 {self.key['line']}\n")
+        self.assertEqual(self.add().returncode, 0)
+        added = self.state()
+        plain = self.known_hosts.read_text()
+        subprocess.run(["ssh-keygen", "-q", "-H", "-f", str(self.known_hosts)], capture_output=True, check=True)
+        hashed = self.known_hosts.read_text()
+        self.assertNotIn(TEST_NET, hashed)
+        for keys in (plain, hashed):
+            for group, unit in (("enterprise_linux", "sshd"), ("ubuntu", "ssh")):
+                with self.subTest(hashed=keys == hashed, group=group):
+                    self.known_hosts.write_text(keys)
+                    result = self.add(name="clone", address=f"{TEST_NET}.13", group=group)
+                    self.assertEqual((result.returncode, result.stdout.splitlines()), (1, [
+                        f"{TEST_NET}.13 answers with the SSH host key of lab-alma ({TEST_NET}.12), which is in Lab. "
+                        "Nothing was changed on this controller.",
+                        "The same machine needs no second entry. If its address changed, retire the old one first: "
+                        "sudo bash controller/remove-target.sh --name lab-alma",
+                        "A clone needs host keys of its own. Run the first line at its console and the second here, "
+                        "then onboard it again, because its fingerprint is new:",
+                        f"  sudo rm /etc/ssh/ssh_host_*; sudo ssh-keygen -A; sudo systemctl restart {unit}",
+                        f"  ssh-keygen -R {TEST_NET}.13"]))
+                    self.assertEqual(self.state(), (added[0], keys))
+        # Also when the fingerprint given is that of another key the machine offers.
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.work / "second")], check=True)
+        second = (self.work / "second.pub").read_text().split()
+        fingerprint = subprocess.run(["ssh-keygen", "-lf", str(self.work / "second.pub")], capture_output=True, text=True,
+                                     check=True).stdout.split()[1]
+        scan = self.bin / "ssh-keyscan"
+        one_key = scan.read_text()
+        scan.write_text(one_key + f'printf "%s %s\\n" "$last" "{second[0]} {second[1]}"\n')
+        self.known_hosts.write_text(plain)
+        result = self.add(name="clone", address=f"{TEST_NET}.13", fingerprint=fingerprint)
+        self.assertIn("answers with the SSH host key of lab-alma", result.stdout)
+        self.assertEqual((result.returncode, self.state()), (1, (added[0], plain)))
+        scan.write_text(one_key)
+        # Also when the inventory lists the clone already and only its key is missing.
+        listed = added[0].replace("[ubuntu]\n", f"[ubuntu]\nclone ansible_host={TEST_NET}.13\n")
+        self.inventory.write_text(listed)
+        self.known_hosts.write_text(plain)
+        result = self.add(name="clone", address=f"{TEST_NET}.13", group="ubuntu")
+        self.assertIn("answers with the SSH host key of lab-alma", result.stdout)
+        self.assertEqual((result.returncode, self.state()), (1, (listed, plain)))
+        # With a host key of its own it joins.
+        result = self.add(name="clone", address=f"{TEST_NET}.13", group="ubuntu", fingerprint=self.other_key["fingerprint"],
+                          served=self.other_key)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_different_trusted_key_for_the_address_is_refused(self):
         self.known_hosts.write_text(f"{TEST_NET}.12 {self.other_key['line']}\n")
@@ -345,7 +426,9 @@ class AddTargetTests(unittest.TestCase):
         self.assertEqual(self.add().returncode, 0)
         self.assertEqual(selected("lab"), {"lab-alma"})
         for suffix, group in (("13", "ubuntu"), ("14", "enterprise_linux")):
-            result = self.paste(self.info(name="lab-" + suffix, address=f"{TEST_NET}.{suffix}", group=group))
+            key = self.make_key(suffix)
+            result = self.paste(self.info(name="lab-" + suffix, address=f"{TEST_NET}.{suffix}", group=group,
+                                          fingerprint=key["fingerprint"]), served=key)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(selected("lab"), {"lab-alma", "lab-13", "lab-14"})
         self.assertEqual(selected("lab-alma"), {"lab-alma"})
@@ -356,7 +439,8 @@ class AddTargetTests(unittest.TestCase):
         self.assertEqual(self.add().returncode, 0)
         self.inventory.write_text(self.inventory.read_text().replace("ubuntu\nenterprise_linux\n", "ubuntu\n"))
         for case, attempt in (
-                ("new", lambda: self.add(name="new", address=f"{TEST_NET}.13")),
+                ("new", lambda: self.add(name="new", address=f"{TEST_NET}.13", fingerprint=self.other_key["fingerprint"],
+                                         served=self.other_key)),
                 ("rerun", self.add),
                 ("alias", lambda: self.paste(self.info(name="alias"))),
                 ("missing key", self.add)):
@@ -621,9 +705,14 @@ class AddTargetTests(unittest.TestCase):
         master, terminal = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, terminal)
+
+        def own_terminal():
+            # A suite that a script started in the background ignores Ctrl-C, and so would the script.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
         process = subprocess.Popen(self.from_info(), stdin=terminal, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   env=self.environment(), start_new_session=True,
-                                   preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+                                   env=self.environment(), start_new_session=True, preexec_fn=own_terminal)
         prompt = b""
         while not prompt.endswith(b"Ctrl-D:\n"):
             self.assertTrue(select.select([process.stderr], [], [], 30)[0], prompt)
@@ -635,7 +724,7 @@ class AddTargetTests(unittest.TestCase):
                 os.write(master, piece.encode())
             else:
                 time.sleep(piece)
-        stdout, _ = process.communicate(timeout=60)
+        stdout, self.errors = process.communicate(timeout=60)
         # Nothing is left for whatever reads the terminal next, such as the shell.
         os.set_blocking(terminal, False)
         with self.assertRaises(BlockingIOError):
@@ -651,7 +740,7 @@ class AddTargetTests(unittest.TestCase):
             with self.subTest(pieces=pieces):
                 self.reset()
                 returncode, stdout = self.on_a_terminal(*pieces)
-                self.assertEqual(returncode, 0, stdout)
+                self.assertEqual(returncode, 0, stdout + self.errors.decode())
                 self.assertIn("Added lab-alma", stdout)
 
     @unittest.skipUnless(hasattr(termios, "TIOCSCTTY"), "needs a pseudo-terminal")
@@ -681,7 +770,7 @@ class AddTargetTests(unittest.TestCase):
     def test_a_refused_pasted_name_comes_with_the_way_round_it(self):
         # A VM may be named like a group, such as an Ubuntu cloud image booted without metadata,
         # and --name alone would be refused as a value given both ways.
-        for name in ("lab", "ubuntu", "enterprise_linux", "all", "ungrouped", "localhost", "127.0.0.1"):
+        for name in ("lab", "ubuntu", "enterprise_linux", "all", "ungrouped", "localhost", "127.0.0.1", "Prod."):
             with self.subTest(name=name):
                 result = self.paste(self.info(name=name))
                 self.assertEqual(result.returncode, 1, result.stdout)

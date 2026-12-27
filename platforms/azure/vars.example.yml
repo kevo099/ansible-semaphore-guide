@@ -35,7 +35,8 @@ azure_automation_public_key_file: files/svc_ansible.pub
 # A VM keeps the image it was created from, so choose each image before the first run;
 # the playbooks refuse a changed Marketplace image for a VM that exists.
 azure_targets:
-  # The Ubuntu STIG lessons need the Ubuntu Pro image: sku: ubuntu-pro instead of server.
+  # The Ubuntu STIG lessons need Ubuntu Pro: sku: ubuntu-pro instead of server here, or the
+  # one command in docs/platform-azure.md for a VM that exists.
   - name: lab-ubuntu
     private_ip: REPLACE_WITH_ADDRESS_IN_SUBNET
     image: {publisher: Canonical, offer: ubuntu-24_04-lts, sku: server, version: latest}

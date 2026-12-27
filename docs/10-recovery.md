@@ -38,6 +38,9 @@ For the guide's native controller, protect:
 - On a controller seeded by either installer, its lab folder: the project's
   playbooks, inventory and any Vault files, together with the service SSH key
   pair in `/etc/semaphore`.
+- The STIG reports under `/var/lib/semaphore/stig-reports`, when you need them as
+  evidence, and on a hardened controller your rules in `/etc/fapolicyd/rules.d`. The
+  capture below has neither. A copy of each report stays on its machine.
 - Your independent password-manager/recovery process for operator credentials.
 
 The database and access-key encryption configuration must be a matching set.
@@ -69,6 +72,8 @@ path to the `for extra in` list.
 sudo bash <<'BASH'
 set -euo pipefail
 umask 077
+# Ansible, whose version is recorded, does not start with a locale that only your workstation has.
+export LC_ALL=C.UTF-8
 backup_dir="/var/backups/semaphore-guide/$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m 0700 "$backup_dir"
 was_running=0
@@ -148,13 +153,15 @@ as soon as the application starts.
 
 1. Verify the backup manifest before using the archive. Inspect its file list
    privately and use only a recovery set you trust.
-2. Install the same Ubuntu, Python, Ansible, PostgreSQL and Semaphore versions.
-   Use manual steps 1–2 for the runtime, the account/directory commands at the
-   beginning of step 3, and step 5 for the binary. **Skip the configuration
-   generator, empty-file creation and application initialization.** Do not
-   generate replacement encryption keys, create a new admin or start Semaphore.
-   Compare `/opt/ansible-venv/bin/python -m pip freeze --all` with the package
-   list in the captured `runtime.txt`.
+2. Install the same Ubuntu, Python, Ansible, PostgreSQL and Semaphore versions,
+   which the captured `runtime.txt` lists. Use manual steps 1–2 for the runtime,
+   the account/directory commands at the beginning of step 3, and step 5 for the
+   binary, in the copy of [that page](manual-controller-ubuntu.md) that pins
+   those versions: up to release `v1.16.0` it installs Semaphore 2.19.12.
+   **Skip the configuration generator, empty-file creation and application
+   initialization.** Do not generate replacement encryption keys, create a new
+   admin or start Semaphore. Compare `/opt/ansible-venv/bin/python -m pip
+   freeze --all` with the package list in the captured `runtime.txt`.
 3. Restore the backed-up `/etc/semaphore` files into the new controller. Reapply
    `root:semaphore` ownership and the documented private modes. Restore the
    service unit/drop-ins and review the PostgreSQL configuration for this VM.
@@ -177,38 +184,22 @@ These steps and the commands below restore an Ubuntu controller onto an
 Ubuntu replacement, which is the drill recorded in [validation](VALIDATION.md).
 For a capture from the [Enterprise Linux controller](stage-1-controller.md#enterprise-linux-differences-worth-knowing),
 use a replacement with the same Enterprise Linux release and change these
-parts. This variant was run on a registered RHEL 9.8 controller:
+parts:
 
-- Step 2 has no manual chapter. Do not run `install-controller-el9.sh`: it
-  generates new secrets, creates an administrator and seeds a new project.
-  Take the commands from its steps 2 and 3, the `useradd` and `install -d`
-  lines of steps 4–5, `postgresql-setup --initdb` from step 6, and the binary
-  with its `restorecon` from step 7.
-- The PostgreSQL unit is `postgresql`, not `postgresql@16-main`, and a new
-  Enterprise Linux cluster does not start at boot until you enable it: where
-  the Ubuntu commands restart PostgreSQL, run
-  `sudo systemctl enable --now postgresql`. Its settings
-  are `postgresql.conf` and `pg_hba.conf` in `/var/lib/pgsql/data`, found
-  under `var/lib/pgsql/data` in the archive. Install those two as
-  `postgres:postgres` with mode 0600 instead of the `conf.d` and `pg_hba.conf`
-  commands below, then run `sudo restorecon -F` on them.
+- Step 2 has commands of its own, [below](#prepare-an-enterprise-linux-replacement).
+  Do not run `install-controller-el9.sh`: it generates new secrets, creates an
+  administrator and seeds a new project.
+- The PostgreSQL unit is `postgresql`, not `postgresql@16-main`, and its files
+  are in `/var/lib/pgsql/data`: the commands for each system are given below.
 - Stage the dump under `/var/lib/pgsql` instead of `/var/lib/postgresql`.
 
-For a controller seeded by **either** installer, also restore these pieces;
-the configuration-file commands below cover the manual Ubuntu layout:
+A controller that **either** installer seeded also needs its
+[key pair and lab folder](#restore-the-key-pair-and-the-lab-folder).
 
-- `/etc/semaphore` holds the `svc_ansible` key pair. Install both as
-  `root:root`: `svc_ansible` with mode 0600 and `svc_ansible.pub` with mode
-  0644.
-- Restore the lab folder to the same path, because the restored repository
-  and inventory point there. Give it your administrator account as owner and
-  the `semaphore` group, mode 2750 on its folders and 0640 on its files, as
-  the installer does. On Enterprise Linux, run `sudo restorecon -RF` on it
-  and `sudo restorecon -F` on the restored key pair.
-
-The restore drills recorded in [validation](VALIDATION.md) ran on ansible-core
-2.20.x. No restore has been recorded on the current ansible-core pin, so
-rehearse yours before you depend on it.
+Both drills ran for `v1.17.0` with ansible-core 2.21.7 and Semaphore 2.19.21, on
+Ubuntu 24.04 and on RHEL 9.8, up to real jobs from the restored controller
+([record](validation/2026-12-fleet-launch.md)). Rehearse yours before you depend
+on it.
 
 On either system, `expose-semaphore.sh` keeps an `exposure` marker and a
 `tls/` folder in `/etc/semaphore`. The commands below do not restore them, so
@@ -219,6 +210,42 @@ Without that, `check-controller.py` reports
 `semaphore_bind_matches_exposure_loopback: false`, and the restored Semaphore
 listens on the network during the isolated rehearsal. Once the replacement has
 passed its checks, run that script again with the mode you want.
+
+### Prepare an Enterprise Linux replacement
+
+This is step 2 on RHEL, AlmaLinux or Rocky Linux. Skip it on Ubuntu. **Where: the
+replacement, in the guide's folder, as its administrator.** Use the copy of the
+guide that pins the versions in the captured `runtime.txt`:
+
+```bash
+sudo dnf -y install python3.12 python3.12-pip git curl tar openssh-clients \
+  policycoreutils-python-utils ca-certificates
+sudo dnf -y module enable postgresql:16
+sudo dnf -y module install postgresql:16/server
+
+sudo python3.12 -m venv /opt/ansible-venv
+sudo /opt/ansible-venv/bin/python -m pip install --disable-pip-version-check \
+  --requirement requirements-controller.txt
+sudo chmod -R go+rX /opt/ansible-venv
+
+sudo useradd --system --create-home --home-dir /var/lib/semaphore \
+  --shell /usr/sbin/nologin semaphore
+sudo install -d -o root -g semaphore -m 0750 /etc/semaphore
+sudo install -d -o semaphore -g semaphore -m 0700 \
+  /var/lib/semaphore /var/lib/semaphore/tmp
+
+sudo bash -c '
+  set -e
+  repo_dir=$PWD; script_dir=$PWD/controller
+  source controller/controller-common.sh
+  controller_fetch_semaphore
+  install -m 0755 "$cache/semaphore" /usr/local/bin/semaphore
+  restorecon -F /usr/local/bin/semaphore'
+sudo postgresql-setup --initdb
+```
+
+The two values that `controller_fetch_semaphore` checks, the version and its
+SHA-256, stand at the top of `controller/controller-common.sh`.
 
 ### Restore the configuration files
 
@@ -248,8 +275,20 @@ sudo install -o root -g root -m 0600 "$c/semaphore/initial-admin-password" \
   /etc/semaphore/initial-admin-password
 sudo install -o root -g root -m 0600 "$c/semaphore/.initial-admin-created" \
   /etc/semaphore/.initial-admin-created
+# The mark of a controller that the installer seeded; the second name is from before v1.12.0.
+for f in .guide-project-seeded .practice-project-seeded; do
+  if [[ -e "$c/semaphore/$f" ]]; then
+    sudo install -o root -g root -m 0600 "$c/semaphore/$f" "/etc/semaphore/$f"
+  fi
+done
 sudo install -o root -g root -m 0644 "$c/systemd/system/semaphore.service" \
   /etc/systemd/system/semaphore.service
+```
+
+Then PostgreSQL's own files. On Ubuntu:
+
+```bash
+c=~/private-staging/config/etc
 sudo install -o postgres -g postgres -m 0644 \
   "$c/postgresql/16/main/conf.d/ansible-guide.conf" \
   /etc/postgresql/16/main/conf.d/ansible-guide.conf
@@ -258,9 +297,22 @@ sudo install -o postgres -g postgres -m 0640 "$c/postgresql/16/main/pg_hba.conf"
 sudo systemctl restart postgresql@16-main
 ```
 
+On Enterprise Linux, where a new cluster starts only once you enable it:
+
+```bash
+c=~/private-staging/config/var/lib/pgsql/data
+for f in postgresql.conf pg_hba.conf; do
+  sudo install -o postgres -g postgres -m 0600 "$c/$f" "/var/lib/pgsql/data/$f"
+  sudo restorecon -F "/var/lib/pgsql/data/$f"
+done
+sudo systemctl enable --now postgresql
+```
+
 The `.initial-admin-created` marker stops the admin helper from creating a
 second first administrator; the restored database already contains the
-accounts.
+accounts. By the other marker the guide's tools recognize a controller that
+its installer seeded. Without it `update-controller.sh`, `lab-sudo.py` and
+`organize-tabs.py` refuse the restored controller, although its jobs run.
 
 ### Recreate the database role
 
@@ -268,7 +320,7 @@ If your configuration still uses the guide's generated 48-character hex
 database password, the helper reads it without printing it:
 
 ```bash
-sudo python3 controller/create-database.py
+sudo python3.12 controller/create-database.py
 ```
 
 It refuses an existing role/database. If you have rotated credentials or
@@ -300,12 +352,59 @@ A dump does not automatically create all cluster-wide roles. PostgreSQL's
 [`pg_restore` reference](https://www.postgresql.org/docs/16/app-pgrestore.html)
 explain ownership, format and version requirements.
 
+### Restore the key pair and the lab folder
+
+For a controller that either installer seeded. The lab folder goes to the same
+path, because the restored repository and inventory point there. **Where: the
+replacement, as the administrator who will own the folder:**
+
+```bash
+c=~/private-staging/config
+sudo install -o root -g root -m 0600 "$c/etc/semaphore/svc_ansible" /etc/semaphore/svc_ansible
+sudo install -o root -g root -m 0644 "$c/etc/semaphore/svc_ansible.pub" /etc/semaphore/svc_ansible.pub
+sudo cp -r "$c/opt/ansible-lab" /opt/ansible-lab
+sudo chown -R "$USER:semaphore" /opt/ansible-lab
+sudo find /opt/ansible-lab -type d -exec chmod 2750 {} +
+sudo find /opt/ansible-lab -type f -exec chmod 0640 {} +
+if command -v restorecon > /dev/null; then
+  sudo restorecon -RF /opt/ansible-lab
+  sudo restorecon -F /etc/semaphore/svc_ansible /etc/semaphore/svc_ansible.pub
+fi
+```
+
+Then start Semaphore and let the guide check it:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now semaphore
+sudo python3.12 controller/check-controller.py
+```
+
+### After going back to an earlier point
+
+A controller that comes back whole, from a snapshot of its VM or from
+[Azure Backup](platform-azure.md#do-back-up-with-azure-backup), is as it was that day.
+Semaphore starts with the VM and its schedules with it, so go back outside their hours and
+switch them off right after the start. Then look at three things:
+
+- **The machines.** Compare `python3.12 -I controller/move-target.py list` with what you
+  have. One that you moved to Prod since is in Lab again, where Lab's jobs reach it. One
+  that you added since is missing.
+- **The shared sudo password.** If you changed it since, give Semaphore the present one:
+  `sudo python3.12 controller/lab-sudo.py --replace`.
+- **The release.** If you updated since, [update again](controller-update.md).
+
+Switch the schedules on again when **Ping** and **Health report** pass.
+
 ## What to verify after restoration
 
 Check the application version, database schema and expected projects/templates.
 Compare actual table counts or other recorded data checks with the capture.
 Then confirm a real job can use the restored encrypted SSH credential and,
 where needed, its sudo/Vault credential. A login page alone is not sufficient.
+On a controller that the installer seeded, `sudo bash
+controller/update-controller.sh` must print a plan again; its last lines name
+what a capture from an earlier release lacks.
 
 For a full VM restore, also verify boot, storage, unique network placement,
 guest services, console access and the SSH host-key trust decision. Decide

@@ -9,6 +9,15 @@
       - lab_alice
       - lab_bob
   pre_tasks:
+    - name: Require exactly one target for this example
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: >-
+          Enter one Lab host in Limit before running this example: in the Run dialog, or under
+          Ansible options in a template that does not ask for it. Nothing was changed.
+        quiet: true
+      tags: always
+
     - name: Check scope and supported operating system
       ansible.builtin.import_tasks: ../tasks/preflight.yml
       tags: always

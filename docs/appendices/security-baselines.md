@@ -8,11 +8,12 @@ remediation, recovery and reading the results.
 
 ## How to read this page
 
-**September 2026 snapshot, checked on September 28.** Versions change. A
-publisher's benchmark, a scanner's content and a target's installed package can
-have different versions. A manual STIG and its SCAP benchmark are separate
-releases. The tables identify which was verified; they do not promise that
-every listed version is implemented by the guide. A scan is evidence, not
+**September 2026 snapshot, checked on September 28.** The STIG entries for the
+Linux systems this guide supports were checked again on 25 December. Versions
+change. A publisher's benchmark, a scanner's content and a target's installed
+package can have different versions. A manual STIG and its SCAP benchmark are
+separate releases. The tables identify which was verified; they do not promise
+that every listed version is implemented by the guide. A scan is evidence, not
 compliance: manual checks, organizational controls, applicability and exceptions
 still need review.
 
@@ -59,10 +60,11 @@ identify downloaded SCAP content, listed SCAP releases or dated manual releases.
 
 | Platform | Verified benchmarks | Use with this guide |
 | --- | --- | --- |
-| RHEL 8 / 9 / 10 | [CIS](https://www.cisecurity.org/benchmark/red_hat_linux) 4.0.0 / 3.0.0 / 1.0.1. RHEL 9 DISA SCAP V2R9 was downloaded in the Azure run, and V2R10, posted on 5 October 2026, on 13 November. | Playbooks accept RHEL 9. Use its native SSG data stream or matching local SCAP content. |
-| Ubuntu 22.04 / 24.04 LTS | [CIS](https://www.cisecurity.org/benchmark/ubuntu_linux) 3.0.0 / 2.0.0. Ubuntu 24.04 DISA SCAP V1R5 was downloaded, and V1R6, posted on 5 October 2026, on 13 November; the manual STIG is then V1R7. Installed USG supplied STIG V1R1, and USG 24.04.8 still did on 13 November. | Playbooks accept Ubuntu 24.04. USG needs Ubuntu Pro access; local SCAP uses OpenSCAP. |
-| AlmaLinux 9 | [CIS](https://www.cisecurity.org/benchmark/almalinuxos_linux) 3.0.0. DISA's manual release was V1R7 in July and V1R8 in October 2026. | Use AlmaLinux's own package. Its SSG STIG label must not be equated with the independent DISA manual revision. |
+| RHEL 8 / 9 / 10 | [CIS](https://www.cisecurity.org/benchmark/red_hat_linux) 4.0.0 / 3.0.0 / 1.0.1. RHEL 9 DISA STIG and SCAP V2R10, posted on 5 October 2026, are still current. | Playbooks accept RHEL 9. Use its native SSG data stream or matching local SCAP content. |
+| Ubuntu 22.04 / 24.04 LTS | [CIS](https://www.cisecurity.org/benchmark/ubuntu_linux) 3.0.0 / 2.0.0. Ubuntu 24.04 DISA STIG V1R7 and SCAP V1R6. USG 24.04.9 of November supplies STIG V1R6 beside V1R1. | Playbooks accept Ubuntu 24.04. USG needs Ubuntu Pro access; local SCAP uses OpenSCAP. |
+| AlmaLinux 9 | [CIS](https://www.cisecurity.org/benchmark/almalinuxos_linux) 3.0.0. DISA STIG V1R8, a manual release without SCAP content. | Use AlmaLinux's own package. Its SSG STIG label must not be equated with the independent DISA manual revision. |
 | Rocky Linux 9 | [CIS](https://www.cisecurity.org/benchmark/rocky_linux) 3.0.0. No independently named DISA Rocky STIG was verified. | The guide selects Rocky's own SSG stream; its STIG profile is titled for RHEL 9. |
+| Oracle Linux 9 | DISA STIG V1R7 and SCAP V1R5. CIS was not looked up. | Use Oracle's own SSG stream, whose STIG profile states V1R6, or matching local SCAP content. |
 
 The [DISA July 2026 announcement](https://www.cyber.mil/stigs/stig-announcements)
 also lists Ubuntu 24.04 **manual V1R6**. That does not establish that a V1R6
@@ -70,7 +72,8 @@ SCAP file exists. The [September 2026 Azure run](../validation/2026-09-onboard-s
 retrieved RHEL 9 SCAP V2R9 and Ubuntu 24.04 SCAP V1R5 without login; the tested
 V2R10 and V1R6 SCAP URLs were absent on September 28. On 13 November 2026 both
 were there, last modified on 5 October, beside the manual releases RHEL 9
-V2R10, Ubuntu 24.04 V1R7 and AlmaLinux OS 9 V1R8.
+V2R10, Ubuntu 24.04 V1R7 and AlmaLinux OS 9 V1R8. On 25 December these were still
+DISA's current releases.
 [The November content record](../validation/2026-11-stig-content.md) compares
 them with the vendors' packaged profiles.
 
@@ -152,7 +155,8 @@ declared inside these plays. The task names still say STIG when you select CIS.
 | RHEL 9 | `/usr/share/xml/scap/ssg/content/ssg-rhel9-ds.xml` | `stig_profile_el` |
 | AlmaLinux 9 | `/usr/share/xml/scap/ssg/content/ssg-almalinux9-ds.xml` | `stig_profile_el` |
 | Rocky Linux 9 | `/usr/share/xml/scap/ssg/content/ssg-rl9-ds.xml` | `stig_profile_el` |
-| Ubuntu 24.04 | Installed USG content | `stig_usg_profile` |
+| Oracle Linux 9 | `/usr/share/xml/scap/ssg/content/ssg-ol9-ds.xml` | `stig_profile_el` |
+| Ubuntu 24.04 | Installed USG content, its latest STIG release | `stig_usg_profile` |
 
 The targets must use systemd and meet the guide's bootstrap prerequisites.
 Changing a profile does not extend the supported OS list. Audit can install
@@ -195,7 +199,8 @@ and `oscap info` on its own data stream.
 **CIS Level 2 Server is `..._profile_cis`, not `..._profile_cis_server_l2`.**
 The `cui` profile is explicitly draft; do not label it SP 800-171 Rev. 3 or
 CMMC coverage. AlmaLinux's inspected package describes its STIG as V2R9;
-equivalence to DISA's separate AlmaLinux V1R7 manual was not established.
+equivalence to DISA's separate AlmaLinux manual was not established. Version
+0.1.83 of the package, which RHEL and Rocky Linux had in December, states V2R10.
 That package's CIS profiles describe benchmark 2.0.0, while the publisher
 lists 3.0.0.
 Use the native vendor data stream rather than another distribution's file to
@@ -217,10 +222,12 @@ need their own supported Pro attachment; the playbook does not attach them.
 | `cis_level2_workstation-v1.0.0` | CIS Ubuntu 24.04 1.0.0, Level 2 Workstation |
 | `cis_level1_server_ec2-v1.0.0` | CIS Ubuntu 24.04 1.0.0, EC2 variant |
 | `stig-v1r1` | STIG/ubuntu2404 V1R1 |
+| `stig-v1r6` | STIG/ubuntu2404 V1R6, since USG 24.04.9 of November |
 
-The guide defaults to `disa_stig`; that alias worked in the run and maps to
-`stig-v1r1` in the observed metadata. The EC2 profile's presence does not make
-it the right selection for Azure. Run `usg list` and inspect the installed
+Without a value the guide scans with the STIG that `usg list` calls
+`Latest stable`, `stig-v1r6` in December. The aliases `disa_stig` and `stig` stay
+with `stig-v1r1`. `sudo usg list --all` shows every profile. The EC2 profile's
+presence does not make it the right selection for Azure. Inspect the installed
 metadata before choosing. USG's CIS 1.0.0 content is distinct from the
 publisher's Ubuntu 24.04 benchmark 2.0.0 listed above.
 
@@ -255,8 +262,15 @@ For the vendor STIG, omit the profile override to use the defaults above.
 The vendor EL path omits remote resource retrieval by default; checks needing
 those resources can report `notchecked`. To enable it, add
 `"stig_fetch_remote_resources": true` to the extra-variable JSON and provide
-the target's required network access. This flag does not change the local
-SCAP command below.
+the target's required network access. AlmaLinux's and Oracle Linux's STIG have one
+such check; RHEL 9's and Rocky Linux's have none. This flag does not change the
+local SCAP command below.
+
+A `tailoring.xml` in the system's `content/` folder, the exceptions file of
+[chapter 9](../09-security-benchmarks.md#leave-out-rules-you-have-an-accepted-exception-for),
+extends the STIG. A run with another profile, such as the examples above, refuses
+it. Take the file out of the folder for that run. On Enterprise Linux you can
+instead name a file made for the other profile in `stig_tailoring_file`.
 
 For remediation, follow [chapter 9's seeded templates](../09-security-benchmarks.md#the-seeded-stig-templates).
 Keep the exact same profile for before and after scans. `stig/apply.yml` runs
@@ -269,12 +283,14 @@ Profile availability alone does not establish that every selected rule has a fix
 
 These public ZIP downloads were verified: the first of each pair in the
 September 2026 Azure run, which scanned with it, and the second on 13 November
-2026, when a RHEL 9.8 and an Ubuntu 24.04 machine were scanned with it.
+2026, when a RHEL 9.8 and an Ubuntu 24.04 machine were scanned with it. Oracle
+Linux's was scanned with on 25 December, on Oracle Linux 9.8.
 
 | Platform | Downloaded SCAP 1.3 benchmark |
 | --- | --- |
 | RHEL 9 | [U_RHEL_9_V2R9_STIG_SCAP_1-3_Benchmark.zip](https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/U_RHEL_9_V2R9_STIG_SCAP_1-3_Benchmark.zip), then [U_RHEL_9_V2R10_STIG_SCAP_1-3_Benchmark.zip](https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/U_RHEL_9_V2R10_STIG_SCAP_1-3_Benchmark.zip) |
 | Ubuntu 24.04 LTS | [U_CAN_Ubuntu_24-04_LTS_V1R5_STIG_SCAP_1-3_Benchmark.zip](https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/U_CAN_Ubuntu_24-04_LTS_V1R5_STIG_SCAP_1-3_Benchmark.zip), then [U_CAN_Ubuntu_24-04_LTS_V1R6_STIG_SCAP_1-3_Benchmark.zip](https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/U_CAN_Ubuntu_24-04_LTS_V1R6_STIG_SCAP_1-3_Benchmark.zip) |
+| Oracle Linux 9 | [U_Oracle_Linux_9_V1R5_STIG_SCAP_1-3_Benchmark.zip](https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/U_Oracle_Linux_9_V1R5_STIG_SCAP_1-3_Benchmark.zip) |
 
 Each ZIP held one SCAP data stream XML and these eleven profile IDs. Select the
 profile required for your system; the MAC/classification labels are not CIS
@@ -316,14 +332,14 @@ checks. In the run, the RHEL 9 DISA benchmark returned all 392 rules as not
 applicable on AlmaLinux 9.8. The tested DISA content contains no remediation fixes, and
 `stig/apply.yml` refuses local content.
 
-Seeded controllers include **RHEL 9 · STIG audit, DISA SCAP file** and
-**Ubuntu 24.04 · STIG audit, DISA SCAP file**, using the variable groups
-**DISA SCAP file · RHEL 9** and **DISA SCAP file · Ubuntu 24.04**. Each group
-names the benchmark this catalog lists, in that system's folder under
-`content/`, with the `MAC-1_Classified` profile; edit the path for a newer
-release or the profile your system owner names. Each template scans only the
-hosts of its own system and stops, naming the expected path, until the file is
-there. Leave Dry Run off.
+Seeded controllers include a **STIG audit, DISA SCAP file** template for RHEL 9,
+Oracle Linux 9 and Ubuntu 24.04, each with a variable group such as **DISA SCAP
+file · RHEL 9**. The group names that system's folder under `content/` and the
+`MAC-1_Classified` profile. Put exactly one file whose name ends in
+`_Benchmark.xml` there, and replace it for a newer release. Edit the group only
+for another profile your system owner names. Each template scans only the hosts
+of its own system and stops, naming the folder, until the file is there. Leave
+Dry Run off.
 
 ## What the live run establishes
 

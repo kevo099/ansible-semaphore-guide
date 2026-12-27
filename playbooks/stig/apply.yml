@@ -1,6 +1,7 @@
 ---
-- name: Apply the vendor STIG remediation to one approved lab machine
-  hosts: lab
+- name: Apply the vendor STIG remediation to one approved machine
+  # Lab, unless the run reads an inventory that holds only Prod, inventories/prod.ini.
+  hosts: "{{ 'prod' if 'prod' in groups and 'lab' not in groups else 'lab' }}"
   become: true
   gather_facts: false
   serial: 1
@@ -9,16 +10,18 @@
     - ../vars/stig_systems.yml
   vars:
     stig_profile_el: xccdf_org.ssgproject.content_profile_stig
-    stig_usg_profile: disa_stig
+    # On Ubuntu, empty means the STIG release that usg lists as its latest.
+    stig_usg_profile: ''
     stig_fetch_remote_resources: false
     # Set by the per-system playbooks under playbooks/stig/; empty means every
-    # supported system, and the reports folder then has no system level.
+    # supported system.
     stig_os_scope: ''
-    stig_report_folder: ''
+    # Each host's system has one folder for its reports and for its exceptions file.
+    stig_report_folder: "{{ stig_systems[stig_os_key].folder }}"
     stig_content_file: ''
     stig_content_profile: ''
     # Optional: an exceptions (XCCDF tailoring) file; the rules it unselects are
-    # neither scanned nor fixed. See stig-audit.yml for the per-system default.
+    # neither scanned nor fixed. See audit.yml for the file that each host uses without it.
     stig_tailoring_file: ''
     allow_reboot: false
     # A Semaphore survey answer is a string; converting it here keeps the
@@ -27,7 +30,9 @@
     # stig_stamp is set once for every host of the run; see pre_tasks.
     stig_remote_dir: "/var/log/stig-scans/{{ stig_stamp }}"
     stig_fetch_dir: >-
-      {{ lookup('env', 'HOME') }}/stig-reports/{{ stig_report_folder ~ '/' if stig_report_folder else '' }}{{ stig_stamp }}
+      {{ lookup('env', 'HOME') }}/stig-reports/{{ stig_report_folder }}/{{ stig_stamp }}
+    # The preflight reads this fact without sudo, so it is the account the run logs in with.
+    stig_login: "{{ ansible_facts['user_id'] }}"
   pre_tasks:
     # The recovery prompt names one exact target, so the run must select exactly one.
     # This check runs on the controller before any connection is made.
@@ -58,10 +63,12 @@
 
     # A DISA SCAP benchmark carries checks but no fixes, so remediation always
     # uses the vendor's packaged content. Audit other content with stig-audit.yml.
+    # A value that names each host's folder cannot be resolved before the preflight;
+    # the default stands for it here, so that it is refused as well.
     - name: Refuse a local content file, which remediation does not use
       ansible.builtin.assert:
         that:
-          - stig_content_file | default('') | length == 0
+          - stig_content_file | default('a folder of the host') | length == 0
         fail_msg: >-
           stig_content_file is for audits only. Remediation applies the vendor's
           packaged fixes; scan with your content file through the STIG audit.
@@ -100,6 +107,7 @@
           playbooks/stig/{{ stig_systems[stig_os_key].folder }}/apply.yml, instead.
           Nothing was changed.
         quiet: true
+      when: stig_os_scope | length > 0
       tags: always
 
     - name: Require a recorded recovery point and an explicit approval
@@ -122,25 +130,65 @@
       vars:
         stig_phase: before
 
-    # The boot ID is new at every start and differs between any two machines. The
-    # lookup reads it where Ansible runs, so the same value means this host is the
-    # controller the run comes from. Its reboot would stop the run before the second
-    # scan and leave the task without a result, so it is left for its own terminal.
-    # On Ubuntu a restart of its services would end the run as well; see below.
-    - name: Read the boot ID
-      ansible.builtin.slurp:
-        src: /proc/sys/kernel/random/boot_id
-      register: stig_boot_id
+    # A scan that skipped most of its rules looks almost clean, before the fixes and after
+    # them, and an exception that matches no rule does not keep the fixes from that rule.
+    - name: Refuse the fixes when the scan before them is no basis for them
+      ansible.builtin.assert:
+        that:
+          - stig_report.fixes_would is defined
+          - stig_report.mostly_skipped_for is none
+          - (stig_report.tailoring | default({})).left_out_unknown | default([]) | length == 0
+        fail_msg: >-
+          No fix was applied to {{ inventory_hostname }}.
+          {{ stig_unread if stig_report.fixes_would is not defined
+             else (stig_skipped if stig_report.mostly_skipped_for is not none else stig_unmatched) }}
+        quiet: true
+      vars:
+        stig_unread: >-
+          The scan before the fixes has no summary that this playbook can use, so it cannot tell
+          whether the fixes would lock Ansible out. When no message above says why, the lab folder's
+          scripts/summarize_xccdf.py is older than this playbook: take the guide's copy. Then run this again.
+        stig_skipped: >-
+          The scan before the fixes skipped most of its rules, and the fixes would skip them as
+          well. Check what the message in capital letters above names, then run this again.
+        stig_unmatched: >-
+          The exceptions file has IDs that match no rule, as the message above says, so the fixes
+          could change what you meant to leave out. Correct those IDs, or remove them when this
+          version of the content no longer has the rule, and run this again.
 
-    - name: Recognize the controller this run comes from
-      ansible.builtin.set_fact:
-        stig_is_controller: >-
-          {{ (stig_boot_id.content | b64decode | trim) ==
-             (lookup('ansible.builtin.file', '/proc/sys/kernel/random/boot_id') | trim) }}
+    - name: Look for what the fixes would take from this machine
+      ansible.builtin.import_tasks: ../tasks/stig_before_fixes.yml
+
+    - name: Refuse the fixes while something has to be done before them
+      ansible.builtin.assert:
+        that:
+          - stig_first | length == 0
+        fail_msg: >-
+          No fix was applied to {{ inventory_hostname }}. Do what the numbered list above says, {{ stig_first | length }}
+          {{ 'point' if stig_first | length == 1 else 'points' }}. Then take the recovery point again, so that it holds
+          these changes, and run this again. STIG audit shows the same list and changes nothing.
+        quiet: true
+
+    # A run can stop anywhere below, when the machine does not answer again or the scanner
+    # fails, and Ansible's own error says nothing about the state it leaves. A rescue block
+    # would miss a machine that is unreachable, so this line stands above whatever follows.
+    - name: Say what is true if this run stops below this line
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: the vendor's fixes start now. If this run stops below this
+          line, some or all of them are applied and there is no second scan. Open the
+          machine's console, check that you can log in and use sudo, restart it if it did not
+          restart, then run the audit. If you cannot log in, go back to the recovery
+          point you confirmed. The scan before the fixes is in {{ stig_fetch_dir }}/{{ inventory_hostname }}.
+          What the fixes did is on the machine in {{ stig_remote_dir }}, and beside that scan as
+          soon as the last fix has run. The log stands still while they run, for up to ten minutes. Do
+          not stop the job: the machine would be left half done.
 
     # oscap applies the vendor's own fixes from the data stream; 2 means some
-    # rules still fail after remediation, which is normal for a first pass. The
-    # scan before it chose the profile and copied any exceptions file to the target.
+    # rules still fail after remediation, which is normal. The scan before it chose
+    # the profile and copied any exceptions file to the target. A pass fixes only the
+    # rules that failed when it began. A second one gets those that a package of the
+    # first brought with it, which otherwise takes another job and another restart.
     - name: Apply the vendor remediation on Enterprise Linux
       ansible.builtin.command:
         argv: >-
@@ -148,9 +196,10 @@
              + (['--fetch-remote-resources'] if stig_fetch_remote_resources else [])
              + (['--tailoring-file', stig_tailoring_remote] if stig_tailored else [])
              + ['--profile', stig_scan_profile,
-                '--results', stig_remote_dir ~ '/remediate.xml',
-                '--report', stig_remote_dir ~ '/remediate.html',
+                '--results', stig_remote_dir ~ '/' ~ item ~ '.xml',
+                '--report', stig_remote_dir ~ '/' ~ item ~ '.html',
                 stig_datastream] }}
+      loop: [remediate, remediate-again]
       register: stig_remediate_el
       changed_when: true
       failed_when: stig_remediate_el.rc not in [0, 2]
@@ -164,21 +213,34 @@
     # the files it writes in /etc/ssh/ssh_config.d for root only, and ssh then ends with
     # "Can't open user config file" for every other account. On the controller that is
     # the semaphore account: every job would fail from here on, the second scan of this
-    # run first. So there, in the same command, those files get their usual mode back.
+    # run first. So those files get their usual mode back in the same command.
+    # usg records nothing about a fix, so what they print is kept in a file. Ansible shows
+    # its end when usg fails.
     - name: Apply the vendor remediation on Ubuntu
       vars:
         stig_usg_fix: >-
-          {{ ['usg', 'fix'] + (['--tailoring-file', stig_tailoring_remote] if stig_tailored else [stig_usg_profile]) }}
+          {{ ['usg', 'fix'] + (['--tailoring-file', stig_tailoring_remote] if stig_tailored else [stig_usg_chosen]) }}
         stig_keep_ssh_client: >-
-          "$@"; status=$?;
           find /etc/ssh/ssh_config.d -maxdepth 1 -type f -name '*.conf' ! -perm -004 -exec chmod 0644 {} +;
-          exit "$status"
+        stig_keep_output: >-
+          log={{ stig_remote_dir }}/remediate.log; "$@" > "$log" 2>&1; status=$?;
+          {{ stig_keep_ssh_client }} tail -n 20 "$log"; exit "$status"
       ansible.builtin.command:
-        argv: "{{ (['/bin/sh', '-c', stig_keep_ssh_client, 'usg-fix'] if stig_is_controller else []) + stig_usg_fix }}"
+        argv: "{{ ['/bin/sh', '-c', stig_keep_output, 'usg-fix'] + stig_usg_fix }}"
       environment: "{{ {'NEEDRESTART_SUSPEND': '1'} if stig_is_controller else {} }}"
       register: stig_remediate_usg
       changed_when: true
       when: ansible_facts['os_family'] == 'Debian'
+
+    # Before the reboot, so that they are here even when the machine does not come back.
+    - name: Fetch the record of what each fix did to the controller
+      ansible.builtin.fetch:
+        src: "{{ stig_remote_dir }}/{{ item }}"
+        dest: "{{ stig_fetch_dir }}/{{ inventory_hostname }}/{{ item }}"
+        flat: true
+      loop: >-
+        {{ ['remediate.xml', 'remediate.html', 'remediate-again.xml', 'remediate-again.html']
+           if ansible_facts['os_family'] == 'RedHat' else ['remediate.log'] }}
 
     - name: Reboot only when explicitly approved
       ansible.builtin.reboot:
@@ -192,8 +254,23 @@
       vars:
         stig_phase: after
 
+    - name: Read until which day the password this run logs in with lasts
+      ansible.builtin.command:
+        argv: [chage, --iso8601, -l, "{{ stig_login }}"]
+      environment:
+        LC_ALL: C
+      register: stig_password_dates
+      changed_when: false
+      failed_when: false
+
     - name: Explain what to verify next
       vars:
+        stig_password_end: >-
+          {{ stig_password_dates.stdout | default('') | regex_findall('Password expires[^:]*: *([0-9-]+)')
+             | first | default('') }}
+        stig_password_note: >-
+          The password of {{ stig_login }} lasts until {{ stig_password_end }}. Set it again before that day,
+          or Ansible loses this machine. {{ stig_renew_password }}
         stig_controller_note: >-
           without the reboot you approved: {{ inventory_hostname }} is the controller this
           run comes from, and its reboot would stop the run. Restart it from its own
@@ -203,20 +280,22 @@
           {{ stig_controller_note if (allow_reboot and stig_is_controller)
              else ('and rebooted' if allow_reboot
              else 'without a reboot; many STIG rules only take effect after one') }}
-        stig_ssh_client_kept: >-
-          On this controller the files usg wrote in /etc/ssh/ssh_config.d were made
-          readable again, mode 0644, so that ssh keeps working for the semaphore
-          account and for you.
-        stig_ssh_client_left: >-
-          usg wrote files in /etc/ssh/ssh_config.d that only root can read. Until they
-          are readable, with sudo chmod 0644 /etc/ssh/ssh_config.d/*.conf, the ssh
-          command ends with an error on this machine for every account but root.
-        stig_ssh_client_note: >-
-          {{ (' ' ~ (stig_ssh_client_kept if stig_is_controller else stig_ssh_client_left)) if ansible_facts['os_family'] == 'Debian' else '' }}
+        stig_failing: "{{ stig_report.failed_by_category | default({}) }}"
+        stig_counts: >-
+          {{ stig_report.failed_before ~ ' rules failed before it, ' ~ stig_failing.values() | sum ~ ' fail now, '
+             ~ stig_failing['CAT I'] ~ ' of them CAT I.' if stig_failing and stig_report.failed_before is defined
+             else 'The scan after it has no summary; read its HTML report.' }}
+        stig_open: "{{ stig_report.next_counts | default({}) }}"
+        stig_next: >-
+          {{ stig_open.authselect ~ ' fixes refused, because another product changed the PAM files. Do what chapter 9 says under '
+             ~ 'Machines whose PAM files another product changed, then run STIG apply once more.' if stig_open.authselect | default(0)
+             else ('Run STIG apply once more: ' ~ stig_open.again ~ ' of the open rules have a fix that could not run yet.'
+             if stig_open.again | default(0) else 'Another STIG apply would close nothing. The list above says what each open rule needs.') }}
       ansible.builtin.debug:
         msg: >-
-          {{ inventory_hostname }}: vendor remediation applied {{ stig_reboot_note }}.{{ stig_ssh_client_note }}
-          Check console login, SSH and sudo now: STIG commonly removes NOPASSWD
-          sudo rules, such as the one cloud-init gives an image's administrator,
-          so confirm each account you administer with can still sudo with a
-          password you know. Compare the before and after reports.
+          {{ [inventory_hostname ~ ': vendor remediation applied ' ~ stig_reboot_note ~ '. ' ~ stig_counts, stig_next,
+              'Check now, in a new session: log in, use sudo with your password, and open each application from another machine.']
+             + ([stig_password_note] if stig_password_end else [])
+             + ['What each fix did is in ' ~ ('remediate.html and remediate-again.html' if ansible_facts['os_family'] == 'RedHat'
+                                              else 'remediate.log')
+                ~ ', beside the before and after reports.'] }}

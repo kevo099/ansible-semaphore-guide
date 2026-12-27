@@ -46,7 +46,10 @@ class ConfigurationTests(unittest.TestCase):
         self.assertNotIn("IdentitiesOnly=yes", first["env_vars"]["ANSIBLE_SSH_ARGS"])
 
     def test_semaphore_ssh_options_keep_the_lab_connection_reuse(self):
-        # ANSIBLE_SSH_ARGS replaces the lab ansible.cfg's ssh_args, so it must repeat them.
+        # ANSIBLE_SSH_ARGS replaces the lab ansible.cfg's ssh_args, so it must repeat them. The
+        # connection check stands here alone: a job holds the queue while it waits, a reader at
+        # a terminal can stop it, and a change of ansible.cfg would stop the update of everybody
+        # who edited that file.
         def options(arguments):
             words = arguments.split()
             self.assertEqual(set(words[::2]), {"-o"})
@@ -57,7 +60,8 @@ class ConfigurationTests(unittest.TestCase):
         semaphore = options(config_module.make_config()["env_vars"]["ANSIBLE_SSH_ARGS"])
         self.assertIn("ControlPersist=60s", lab)
         self.assertLessEqual(set(lab), set(semaphore))
-        self.assertEqual(set(semaphore) - set(lab), {"UserKnownHostsFile=/etc/semaphore/known_hosts"})
+        self.assertEqual(set(semaphore) - set(lab), {"UserKnownHostsFile=/etc/semaphore/known_hosts",
+                                                     "ServerAliveInterval=15", "ServerAliveCountMax=8"})
 
     def test_ssh_control_sockets_go_where_the_hardened_service_may_write(self):
         # Ansible keeps them in ~/.ansible/cp, and with user_home Semaphore keeps the unit's HOME.
@@ -362,7 +366,8 @@ class AssessmentContentTests(unittest.TestCase):
                                                "profile_id": f"{self.VENDOR}profile_stig_site",
                                                "extends": f"{self.VENDOR}profile_stig",
                                                "left_out_count": 2, "values_set": 1, "rules_refined_count": 0,
-                                               "sha256": "0" * 64})
+                                               "sha256": "0" * 64, "left_out_unknown": [], "values_changed": [],
+                                               "rules_added": []})
         # Without the file, the tailored profile is not in the benchmark, so no release is claimed.
         self.assertIsNone(xccdf.summarize(self.vendor(profile="profile_stig_site"))["content"]["stig_release"])
 
@@ -383,15 +388,18 @@ class AssessmentContentTests(unittest.TestCase):
                              (str(folder / "audit-findings.csv"), 6))
             self.assertEqual(report["tailoring"]["left_out_count"], 2)
             lines = (folder / "audit-findings.csv").read_text().splitlines()
-            self.assertEqual(lines[0], "category,severity,result,stig_id,rule_id,title")
-            self.assertEqual(lines[1], f"CAT I,high,fail,RHEL-09-212010,{self.VENDOR}rule_grub2_password,"
-                                       "Title of grub2_password")
+            # The first column holds the vendor's rating, and its heading says so.
+            self.assertEqual(lines[0], "vendor_category,severity,result,stig_id,rule_id,title,next_step")
+            self.assertTrue(lines[1].startswith(f"CAT I,high,fail,RHEL-09-212010,{self.VENDOR}rule_grub2_password,"
+                                                'Title of grub2_password,"the content has no automatic fix; '), lines[1])
             self.assertEqual(len(lines), 7)
             # The file alone: what the playbook reads before it scans.
             alone = self.run_script("--tailoring", str(folder / "tailoring.xml"))
             self.assertEqual(alone.returncode, 0)
             described = json.loads(alone.stdout)
             self.assertEqual(described["extends"], f"{self.VENDOR}profile_stig")
+            # A file from usg names every rule and value of the profile, so those lists stay out.
+            self.assertFalse({"selected", "values"} & set(described))
             self.assertRegex(described["sha256"], "^[0-9a-f]{64}$")
             for arguments, message in (((str(folder / "audit.xml"), "--tailoring", str(folder / "audit.xml")),
                                         "Cannot read the tailoring file: Not an XCCDF 1.2 tailoring file"),
@@ -408,19 +416,21 @@ class AssessmentContentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "findings.csv"
             xccdf.write_findings(path, [{"category": "unrated", "severity": '=hyperlink("http://x/"&a1)', "result": "fail",
-                                         "stig_ids": ["+1"], "rule_id": "\t=1+1", "title": '=HYPERLINK("http://x","y")'},
+                                         "stig_ids": ["+1"], "rule_id": "\t=1+1", "title": '=HYPERLINK("http://x","y")',
+                                         "next": ("failed", "=1+1")},
                                         {"category": "CAT I", "severity": "high", "result": "fail", "stig_ids": [],
-                                         "rule_id": "  @sum(a1)", "title": "-2+3"},
+                                         "rule_id": "  @sum(a1)", "title": "-2+3", "next": ("apply", "has a fix")},
                                         {"category": "CAT II", "severity": "medium", "result": "fail",
-                                         "stig_ids": ["RHEL-09-212010"], "rule_id": "rule_a-b", "title": "Plain title"}])
+                                         "stig_ids": ["RHEL-09-212010"], "rule_id": "rule_a-b", "title": "Plain title",
+                                         "next": ("apply", "has a fix")}])
             import csv
             with open(path, newline="", encoding="utf-8") as handle:
                 rows = list(csv.reader(handle))[1:]
             self.assertEqual(rows[0], ["unrated", """'=hyperlink("http://x/"&a1)""", "fail", "'+1", "'\t=1+1",
-                                       """'=HYPERLINK("http://x","y")"""])
-            self.assertEqual(rows[1][4:], ["'  @sum(a1)", "'-2+3"])
+                                       """'=HYPERLINK("http://x","y")""", "'=1+1"])
+            self.assertEqual(rows[1][4:], ["'  @sum(a1)", "'-2+3", "has a fix"])
             # An ordinary row is written as it is.
-            self.assertEqual(rows[2], ["CAT II", "medium", "fail", "RHEL-09-212010", "rule_a-b", "Plain title"])
+            self.assertEqual(rows[2], ["CAT II", "medium", "fail", "RHEL-09-212010", "rule_a-b", "Plain title", "has a fix"])
 
     def test_a_severity_from_the_results_file_reaches_the_findings_file_guarded(self):
         # Written as it stands in an XML attribute: =HYPERLINK("http://x/"&A1)
@@ -677,7 +687,9 @@ module.exit_json(changed=True)
         (message,) = found["plain_server"][1]
         for part in ("lab-ubuntu was created from Canonical:ubuntu-24_04-lts:server,",
                      "so Canonical:ubuntu-24_04-lts:ubuntu-pro would not be used.",
-                     "az vm delete -g rg-lab -n lab-ubuntu --yes"):
+                     "az vm delete -g rg-lab -n lab-ubuntu --yes",
+                     # The new VM gets the old one's address, which the controller still knows.
+                     "sudo bash controller/remove-target.sh --name lab-ubuntu"):
             self.assertIn(part, message)
         self.assertIn("lab-ubuntu was created from a gallery or custom image,", found["from_gallery"][1][0])
 

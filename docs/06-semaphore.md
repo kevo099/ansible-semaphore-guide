@@ -8,32 +8,37 @@ Run the same reviewed playbooks through Semaphore and understand the connection
 between a project, repository, inventory, credential and task template.
 
 Complete the CLI SSH/Python/sudo checks first. A UI cannot repair an incorrect
-target bootstrap. Labels below are the ones Semaphore Community 2.19.12 shows;
+target bootstrap. Labels below are the ones Semaphore Community 2.19.21 shows;
 older releases call variable groups “environments.” Do not assume a feature in
 newer online documentation exists in the pinned release.
 
 If you used either [installer](stage-1-controller.md),
 the **Ansible Automation** project, its SSH key, inventory, repository, variable
-groups and 24 templates already exist. Do not create a second project with
+groups and 29 templates already exist. Do not create a second project with
 the same name. Read steps 1-6 to understand those objects, and add the sudo
 credential as
 [Stage 4 describes](stage-4-add-target-first-job.md#do-give-semaphore-the-sudo-password).
 Then qualify the seeded lesson templates with step 7's sequence. Their names
 have no `Ubuntu —` prefix, and their limit is the whole `lab` group, so one run
-covers every target you added; read each host's recap. Each STIG audit runs on
-its system's inventory group and skips hosts of other systems; the STIG apply
-templates ask for their one host when you run them. Keep their local-folder
+covers every target you added; read each host's recap. The Run dialogs of
+**Health report**, **Set the sudo password** and the Baseline and Patch templates
+also take [fewer hosts](08-operations.md#when-one-machine-is-off). Each STIG audit runs on
+its system's inventory group and skips hosts of other systems. The STIG apply
+templates, **Users**, **Webserver** and **Reboot one target** have no default
+limit and ask for their one host. Keep their local-folder
 repository and file inventory; the Git repository and static inventories below
 are for the manual setup.
 
 **For later additions through the controller scripts**, keep the seeded
-**Ping** template on **Inventory file** with **Limit** set to `lab`.
+**Ping** template on **Inventory file** (called **Lab** after the optional
+setup below) with **Limit** set to `lab`.
 The one-host static inventories in step 3 and the fixed limits in step 6
 each restrict a job to its original target. [Check the selection in Stage 4](stage-4-add-target-first-job.md#check-which-hosts-ping-selects).
 
 To [choose Lab, Prod or All at run time](inventory-environments.md),
-keep the installed File inventory and add a separate Ping template with
-the Inventory prompt. The controller menu moves one host at a time.
+use the one-time setup helper. It configures the three inventories and
+a separate **Ping by inventory** template with the Inventory prompt.
+The controller menu moves one host at a time.
 
 ## Open your private browser connection
 
@@ -49,10 +54,10 @@ Open `http://127.0.0.1:8088/`, log in with your own Semaphore account, and make
 sure you can log out and back in. Your SSH administrator and Semaphore UI
 administrator are separate identities.
 
-Semaphore Community 2.19.12 can also sign people in through LDAP or OpenID
+Semaphore Community 2.19.21 can also sign people in through LDAP or OpenID
 Connect and offers TOTP two-factor codes; the pricing page lists these under Pro,
 but the community build includes them. If you add a directory later, prefer
-OpenID Connect: 2.19.12's LDAP login does not verify the LDAP server's TLS
+OpenID Connect: 2.19.21's LDAP login does not verify the LDAP server's TLS
 certificate, so keep LDAP on a network you trust.
 
 ## Step 1: create a project
@@ -130,7 +135,7 @@ Use **Repositories → New Repository** to add **Guide examples**:
 | Field | Value |
 | --- | --- |
 | URL or path | `https://github.com/kevo099/ansible-semaphore-guide.git` |
-| Branch / Tag | `v1.16.0`, which includes the playbook paths in step 6 |
+| Branch / Tag | `v1.17.0`, which includes the playbook paths in step 6 |
 | Access Key | `No repository credential` (or the built-in **None**) |
 
 The release tag gives the job a deliberate version of the examples. A tag
@@ -142,7 +147,7 @@ needs its own appropriately scoped read credential; it does not need your
 target SSH key. Use the repository's HTTPS URL and a read-only access token,
 stored as a **Login with password** key: the user name your Git host expects
 for tokens in **Username** and the token in **Password**. Avoid an SSH URL with
-an SSH key: Semaphore 2.19.12 clones over SSH with host-key checking turned off
+an SSH key: Semaphore 2.19.21 clones over SSH with host-key checking turned off
 (`StrictHostKeyChecking=no`, `UserKnownHostsFile=/dev/null`), so it would not
 verify the Git host.
 
@@ -207,7 +212,7 @@ and literal `all` or `*` values before SSH.
 The current [Semaphore Ansible documentation](https://semaphoreui.com/docs/user-guide/apps/ansible)
 describes repository-relative paths, task arguments and credential selection.
 That site follows Semaphore's development branch: its **Working directory**
-field and Galaxy role and collection install arguments are not in 2.19.12. The
+field and Galaxy role and collection install arguments are not in 2.19.21. The
 [copy of that page pinned by the 2.19.12 release](https://github.com/semaphoreui/semaphore-docs/blob/dc61d7c1c58ddf3941088ab56a834c01fe6d84fc/docs/user-guide/apps/ansible.md)
 does not list those fields.
 
@@ -216,7 +221,7 @@ Templates**, select the pencil next to **All**, add a tab such as `Baseline` or
 `Patching`, and save; then open each template and choose its tab in the
 **View** field. A tab only changes how the list is shown: a template's limit,
 variables and access stay the same. The installers put **Checks**, **Baseline**, **Patching**
-and **Reboot** first, followed by four STIG tabs by system and then **Examples**.
+and **Reboot** first, followed by five STIG tabs by system and then **Examples**.
 **All** includes every template. [See the complete layout and adopt it on an existing controller](task-tabs.md).
 
 ## Step 7: qualify a complete job
@@ -225,7 +230,7 @@ Launch a template with its run (▶) button, then **Run** in the dialog. The
 dialog's **Dry Run** (`--check`) and **Diff** (`--diff`) switches apply to that
 one run only; the preview templates keep those arguments fixed so a preview is
 repeatable. Templates for the STIG playbooks, such as
-[the 14 that both installers seed](09-security-benchmarks.md#the-seeded-stig-templates),
+[the 18 that both installers seed](09-security-benchmarks.md#the-seeded-stig-templates),
 three or four on each **STIG ·** tab, refuse Dry Run because the scanner does not
 run in check mode.
 

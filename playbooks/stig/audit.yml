@@ -1,8 +1,9 @@
 ---
 # Read-only, so each host's result stands on its own: a host that is missing its
 # vendor scanner fails with an explanation without stopping the other hosts' scans.
-- name: Assess lab machines against their vendor STIG profile (scan only)
-  hosts: lab
+- name: Assess machines against their vendor STIG profile (scan only)
+  # Lab, unless the run reads an inventory that holds only Prod, inventories/prod.ini.
+  hosts: "{{ 'prod' if 'prod' in groups and 'lab' not in groups else 'lab' }}"
   become: true
   gather_facts: false
   vars_files:
@@ -10,25 +11,29 @@
   vars:
     stig_phase: audit
     stig_profile_el: xccdf_org.ssgproject.content_profile_stig
-    stig_usg_profile: disa_stig
+    # On Ubuntu, empty means the STIG release that usg lists as its latest.
+    stig_usg_profile: ''
     stig_fetch_remote_resources: false
     # Set by the per-system playbooks under playbooks/stig/; empty means every
-    # supported system, and the reports folder then has no system level.
+    # supported system.
     stig_os_scope: ''
-    stig_report_folder: ''
+    # Each host's system has one folder for its reports and for its exceptions file.
+    stig_report_folder: "{{ stig_systems[stig_os_key].folder }}"
     # Optional: scan with a SCAP data stream you supply, such as a DISA SCAP
     # benchmark in the lab folder's content/ directory, and one of its profile IDs.
     stig_content_file: ''
     stig_content_profile: ''
     # Optional: an exceptions file, which XCCDF calls a tailoring file, in the lab
     # folder. Its profile extends the one this run scans with and unselects the rules
-    # you have an accepted exception for. Without this variable, a per-system playbook
-    # uses content/<system>/<version>/tailoring.xml when that file exists.
+    # you have an accepted exception for. Without this variable, each host uses
+    # tailoring-NAME.xml or tailoring.xml in content/<system>/<version>/, when one of them exists.
     stig_tailoring_file: ''
+    # The preflight reads this fact without sudo, so it is the account the run logs in with.
+    stig_login: "{{ ansible_facts['user_id'] }}"
     # stig_stamp is set once for every host of the run; see pre_tasks.
     stig_remote_dir: "/var/log/stig-scans/{{ stig_stamp }}"
     stig_fetch_dir: >-
-      {{ lookup('env', 'HOME') }}/stig-reports/{{ stig_report_folder ~ '/' if stig_report_folder else '' }}{{ stig_stamp }}
+      {{ lookup('env', 'HOME') }}/stig-reports/{{ stig_report_folder }}/{{ stig_stamp }}
   pre_tasks:
     # Check mode skips the scanner commands, so a preview could only report
     # missing results. Refuse it on the controller before any connection.
@@ -69,11 +74,17 @@
     - name: Stop when no host in the run has the system this playbook audits
       ansible.builtin.fail:
         msg: >-
-          No host in this run's limit runs {{ stig_systems[stig_os_scope].label }},
-          so there is nothing to audit. The hosts run {{ ansible_play_hosts
+          No host left in this run has {{ stig_systems[stig_os_scope].label }},
+          so there is nothing to audit. The ones that are left run {{ ansible_play_hosts
           | map('extract', hostvars, 'stig_os_key') | unique | map('extract', stig_systems, 'label')
-          | join(', ') }}; run the STIG audit of that system instead, or add a
-          {{ stig_systems[stig_os_scope].label }} host to the inventory.
+          | join(', ') }}; run the STIG audit of that system instead, or add a host with
+          {{ stig_systems[stig_os_scope].label }} to the inventory.{{ ' ' ~ stig_dropped_note if stig_dropped else '' }}
+      vars:
+        # A host that is off or refused the login left the play above, and its system is not known.
+        stig_dropped: "{{ ansible_play_hosts_all | difference(ansible_play_hosts) }}"
+        stig_dropped_note: >-
+          Not counted: {{ stig_dropped | join(', ') }}, for which the run ended above.
+          If you mean one of these, put right what its message there says and run this again.
       when:
         - stig_os_scope | length > 0
         - ansible_play_hosts | map('extract', hostvars, 'stig_os_key') | select('equalto', stig_os_scope)
@@ -97,3 +108,35 @@
   tasks:
     - name: Scan with the vendor tooling and collect the evidence
       ansible.builtin.import_tasks: ../tasks/stig_scan.yml
+
+    # DISA's file has no fixes, so a scan with it cannot say what they would do.
+    - name: Look for what the fixes would take from each machine
+      ansible.builtin.import_tasks: ../tasks/stig_before_fixes.yml
+      when:
+        - not stig_local_content
+        - stig_report.fixes_would is defined
+        - stig_report.mostly_skipped_for is none
+
+    # Last, so that a run over many machines ends with one line for each, also for one without a result.
+    - name: Show every machine of this run on one line # noqa: run-once[task]
+      ansible.builtin.debug:
+        msg: "{{ stig_overview.split('|') | map('regex_replace', ' +(;|$)', '\\1') | map('trim') | select | list }}"
+      vars:
+        stig_overview: >-
+          {% for name in ansible_play_hosts_all %}
+          {% set host = hostvars[name] %}
+          {% set report = host.stig_report | default({}) %}
+          {% set since = report.since | default({}) %}
+          {% set first = host.stig_first | default([]) | length %}
+          {% if report.mostly_skipped_for | default(none) is not none %}
+          {{ name }}: NOT A RESULT, because the scan skipped most of its rules; its message above says why|
+          {% elif report.failed_by_category is defined %}
+          {{ name }}: {{ stig_systems[host.stig_os_key].label }}, {{ report.outcome_instances.fail }} rules fail,
+          {{ report.failed_by_category['CAT I'] }} of them CAT I
+          {{ '; since ' ~ since.scan ~ ' ' ~ since.opened | length ~ ' opened, ' ~ since.closed | length ~ ' closed' if since else '' }}
+          {{ '; ' ~ first ~ ' to do before STIG apply' if first else '' }}|
+          {% elif not stig_os_scope or host.stig_os_key | default(stig_os_scope) == stig_os_scope %}
+          {{ name }}: no result; its message above says why|
+          {% endif %}
+          {% endfor %}
+      run_once: true

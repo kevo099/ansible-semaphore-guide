@@ -7,22 +7,31 @@ narrow screen, use the arrows beside the tabs to see the rest.
 | Tab | What to run |
 | --- | --- |
 | **Checks** | **Ping** checks SSH and Python. **Health report** reads system health without sudo. |
-| **Baseline** | Review **Baseline preview** before **Baseline apply**. |
+| **Baseline** | Review **Baseline preview** before **Baseline apply**. **Set the sudo password** gives every machine [the same new password](08-operations.md#set-or-renew-the-sudo-password), or renews the present one. |
 | **Patching** | Start with **Patch preview**. Choose **Patch, no reboot** or explicitly allow a required reboot. |
 | **Reboot** | **Reboot one target** requires a single host and confirmation. |
 | **STIG · RHEL 9** | Audit or apply to RHEL 9. A second audit accepts a DISA SCAP file. |
 | **STIG · AlmaLinux 9** | Audit or apply to AlmaLinux 9. |
 | **STIG · Rocky Linux 9** | Audit or apply to Rocky Linux 9. |
+| **STIG · Oracle Linux 9** | Audit or apply to Oracle Linux 9. A second audit accepts a DISA SCAP file. |
 | **STIG · Ubuntu 24.04** | Audit or apply to Ubuntu 24.04. A second audit accepts a DISA SCAP file. |
-| **Examples** | **Users** and **Webserver** change the selected machines. |
+| **Examples** | **Users** and **Webserver** ask for the one machine to change. **Webserver** replaces its whole nginx configuration. |
+| **Prod** | Only once you [set up jobs for Prod](inventory-environments.md#run-jobs-on-prod): the checks, Baseline, Patch, reboot, sudo password and STIG jobs for the machines in Prod. |
 
-The 24 templates on a new controller have one feature tab each. A tab only
-organizes the list. Check **Inventory**, **Limit** and the reboot option
-before starting a job. Tabs do not restrict permissions or select hosts.
+The 29 templates on a new controller have one feature tab each, ten tabs in
+all. **Prod** adds an eleventh with 13 templates. A tab only organizes the list.
+Check **Inventory**, **Limit** and the reboot option before starting a job.
+Tabs do not restrict permissions or select hosts. While a machine is off, leave
+it out of a Health report, Baseline or Patch job with
+[`!NAME` beside `lab` in **Limit**](08-operations.md#when-one-machine-is-off).
 
 For **Lab**, **Prod** or **All** machines, [set up Ping by inventory](inventory-environments.md).
 Choose **Run → Inventory** on that template. The **All** tab above always
 lists templates, regardless of the inventory you chose.
+
+A template you delete comes back with the next update, because the project
+lacks it. To get one out of sight, move it to a tab of your own with its **View**
+field; updates leave it there.
 
 ## Organize an existing project
 
@@ -57,7 +66,8 @@ sudo python3.12 -I controller/organize-tabs.py --plan
 
 The second command should report `No tab changes needed.` Refresh **Task
 Templates** and check **Checks**. The script adds no jobs or templates,
-runs no playbooks and leaves inventory, credentials and schedules alone.
+runs no playbooks and leaves inventory, credentials, schedules and the **Prod**
+tab alone.
 It reuses existing tab IDs when renaming **Operations** to **Reboot** or
 **Lessons** to **Baseline**. An older project with only 12 templates keeps
 its single **STIG** tab. Only existing jobs are grouped.

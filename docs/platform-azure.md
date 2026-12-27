@@ -14,10 +14,10 @@ specific to Azure; the stages hold the steps that are the same everywhere.
 
 | Edition and evidence | Scope |
 | --- | --- |
-| Tested with | `azure.azcollection` 4.0.0, ansible-core 2.21.4, `Standard_D2als_v6` and, in October in a new pay-as-you-go subscription, `Standard_D2als_v7`, in `eastus2`; targets Ubuntu 24.04 (plain and Ubuntu Pro images), AlmaLinux 9.8, Rocky Linux 9.8 (Marketplace image with a plan) and RHEL 9.8 (pay-as-you-go image); controllers Ubuntu 24.04 and AlmaLinux 9.8 in the same VNet |
+| Tested with | `azure.azcollection` 4.0.0, ansible-core 2.21.4, `Standard_D2als_v6` and, in October in a new pay-as-you-go subscription, `Standard_D2als_v7`, in `eastus2`; targets Ubuntu 24.04 (plain and Ubuntu Pro images), AlmaLinux 9.8, Rocky Linux 9.8 (Marketplace image with a plan) and RHEL 9.8 (pay-as-you-go image); controllers Ubuntu 24.04 and AlmaLinux 9.8 in the same VNet and, in December, RHEL 9.9, also with targets in peered VNets of other regions |
 | Files | [`platforms/azure/`](../platforms/azure/README.md), [`onboard/`](../onboard/README.md) and [`onboard/existing/bootstrap-existing-vm.yml`](../onboard/existing/bootstrap-existing-vm.yml); [the onboarding page](ONBOARDING.md) maps them |
-| Evidence | [Azure validation record](validation/2026-09-azure.md), [onboarding and STIG record](validation/2026-09-onboard-stig.md) and [the October onboarding record](validation/2026-10-onboarding.md) |
-| Known limits | One region and VM size; no Trusted Launch; targets reached inside one VNet, not across a VPN |
+| Evidence | [Azure validation record](validation/2026-09-azure.md), [onboarding and STIG record](validation/2026-09-onboard-stig.md), [the October onboarding record](validation/2026-10-onboarding.md) and [the December record](validation/2026-12-azure.md) with RHEL 9.9, Oracle Linux 9.8, Trusted Launch and Entra ID login |
+| Known limits | Targets reached inside one VNet or peered ones, not across a VPN |
 
 The playbooks create billable resources. Nothing in the starter lab calls
 them; you run each one deliberately.
@@ -41,6 +41,10 @@ the controller's. That works when the controller is in the same VNet, as in
 the tested lab, or reaches it through an approved private connection such as a
 site-to-site VPN. A private address alone does not create a route. Avoid adding
 a public address or opening SSH broadly to bypass an unresolved network path.
+A target also needs a way out, to its package servers. The subnet that
+`network.yml` makes still has Azure's default access. A subnet made in the portal
+is [private by default](https://learn.microsoft.com/azure/virtual-network/ip-services/default-outbound-access)
+and needs a NAT gateway or another way out of your own.
 The optional Azure controller is the only VM with a public address, and its SSH
 is open to your own address prefix alone.
 
@@ -56,7 +60,10 @@ root: on the controller, the guide's folder; on a workstation, clone the guide
 there first, with the `git clone` line of
 [Stage 1](stage-1-controller.md#do-get-the-guide-onto-the-controller), and
 work in that clone. The Azure SDK is large, so keep it in its own virtual
-environment rather than the controller's `/opt/ansible-venv`:
+environment rather than the controller's `/opt/ansible-venv`. In Azure's RHEL
+image `/home` has 1 GB, which is too little for it: make room first with
+`sudo lvextend -r -L +5G /dev/rootvg/homelv`. On a controller that you will harden to
+the STIG use your workstation instead: afterwards nothing in `/home` starts there.
 
 ```bash
 python3.12 -m venv ~/azure-venv
@@ -78,8 +85,11 @@ listed; on an Ubuntu 24.04 controller it took about two minutes. Some other
 installers, such as `uv`, refuse pre-releases unless you allow them. The file
 does not lock every dependency, so record `pip freeze` for your own lab.
 
-The playbooks authenticate with the Azure CLI login. Sign in, then select the
-subscription explicitly:
+The playbooks authenticate with the Azure CLI login. Over SSH `az login` asks for
+a sign-in with a code, which many organizations block, and so do
+[Microsoft's security defaults](https://learn.microsoft.com/entra/fundamentals/security-defaults#block-device-code-flow)
+in directories made since July 2026: use your workstation then. Sign in, and select
+the subscription explicitly:
 
 ```bash
 az login
@@ -197,8 +207,8 @@ Each target gets a network interface with a private static address and the
 targets' security group, then a VM whose custom data is
 [`onboard/new-vm/cloud-init.yaml`](../onboard/new-vm/cloud-init.yaml), with
 the placeholder replaced by the automation public key. The same file works on
-Ubuntu 24.04 and on AlmaLinux, Rocky Linux or RHEL 9, and you can paste it
-into the portal yourself, as the next section shows. What it does at first
+Ubuntu 24.04 and on AlmaLinux, Oracle Linux, Rocky Linux or RHEL 9, and you can
+paste it into the portal yourself, as the next section shows. What it does at first
 boot, what it prints and what it leaves out are in
 [Stage 3](stage-3-new-vms-cloud-init.md); on Azure, the administrator, its key
 and the hostname come from Azure's own provisioning, so the file needs nothing
@@ -239,13 +249,17 @@ Without the plan, Azure refuses the VM with `VMMarketplaceInvalidInput`. The
 foundation's Community Gallery images need no terms but declare no NVMe
 support, so Azure refuses to create them on the NVMe-only sizes above.
 
-An image is chosen when the VM is created; editing it in `vars.yml` later,
-for example to the Ubuntu Pro image the STIG lessons need, changes nothing on
-the existing VM. Recreate the VM instead. When a create fails, Azure can keep a
+An image is chosen when the VM is created; editing it in `vars.yml` later
+changes nothing on the existing VM. Recreate the VM instead; only
+[Ubuntu Pro](#optional-do-the-vendor-stig-lessons-on-azure-targets) can be added to one that runs. When a create fails, Azure can keep a
 VM in the `Failed` state that later runs cannot update; delete it with
 `az vm delete -g RESOURCE_GROUP -n VM_NAME --yes` and run `targets.yml` again.
 
 ### Paste it into the portal instead
+
+You can leave **Custom data** empty for a VM that you make in the portal. On Azure the file
+carries no sudo password, so the one command from the controller or Run Command has to run
+anyway, and each prepares the whole VM by itself.
 
 For a VM you create by hand, make the filled copy on the controller as
 [Stage 3](stage-3-new-vms-cloud-init.md#do-put-the-service-key-into-cloud-inityaml)
@@ -270,8 +284,7 @@ The playbooks always pass their own network interface. Without one,
 
 cloud-init runs at first boot only. Updating a VM's custom data later does not
 rerun it. For a VM that exists already, use
-[Run Command](#do-onboard-an-existing-vm-with-run-command) or the
-[bootstrap playbook](#when-the-vm-already-exists).
+[one of these ways](#when-the-vm-already-exists).
 
 ## Do: pin the targets' host keys
 
@@ -330,19 +343,44 @@ sudo cat /etc/semaphore/svc_ansible.pub > ~/svc_ansible.pub
 
 This covers a VM created in the portal, with the Azure CLI, by another tool, or
 before you used cloud-init. You do not need `network.yml` or `targets.yml`.
-Choose one of two ways:
+[The runbook](runbooks.md#take-a-new-azure-vm-to-prod) has the whole way from the portal
+to Prod in one list.
+Choose one way:
 
+- **Over SSH, in one command:** log in to the controller with `ssh -A`, so that
+  your workstation's key answers for the VM's administrator, and run
+  [Stage 2's one command](stage-2-existing-machines.md#do-onboard-it-in-one-command-from-the-controller)
+  there. It also adds the VM to the inventory. Read the fingerprint it asks about
+  with Run Command, as [above](#do-pin-the-targets-host-keys).
 - **No SSH needed:** run
   [`onboard/existing/onboard-linux.sh`](../onboard/existing/onboard-linux.sh)
   through Azure Run Command, as the [next section](#do-onboard-an-existing-vm-with-run-command)
   shows. It needs only the Azure role that may run commands on the VM.
-- **Over SSH:** make sure the controller can reach the VM's SSH port as its
-  administrator, that the administrator's sudo works, and that the VM has
-  Python 3. Pin its host key as above, add the VM to the bootstrap inventory
-  with its address, and run `bootstrap-existing-vm.yml` for that host as its
-  administrator.
+- **With Ansible:** pin the VM's host key as above, add the VM to the bootstrap
+  inventory with its address, and run `bootstrap-existing-vm.yml` for that host
+  as its administrator. The VM needs Python 3.
 
-Then continue with [Stage 4](stage-4-add-target-first-job.md).
+**When the administrator logs in with Entra ID,** there may be no SSH key at all.
+Run Command needs none and is the simplest way. For the one command, make a
+certificate that is valid for an hour on your workstation, where a browser can
+open for the sign-in, and take it along to the controller. **Where: your workstation:**
+
+```bash
+az login
+mkdir -p -m 700 ~/.ssh/entra
+az ssh cert --file ~/.ssh/entra/id_rsa-cert.pub
+eval "$(ssh-agent -s)" && ssh-add ~/.ssh/entra/id_rsa
+ssh -A ADMIN@CONTROLLER_ADDRESS
+```
+
+`az ssh cert` needs the CLI's extension, `az extension add --name ssh`. Then, on the
+controller in the guide's folder, the login goes in whole, its own `@` included:
+`bash controller/onboard-target.sh first.last@corp.example@VM_ADDRESS`. The account
+needs the role **Virtual Machine Administrator Login**. Do it before the first STIG
+apply: afterwards its `sudo` asks for a browser.
+
+After Run Command or the playbook, continue with
+[Stage 4](stage-4-add-target-first-job.md).
 In the first test the RHEL target, made with a plain `az vm create` and no
 custom data, was prepared by the playbook alone, and a repeat run reported
 `changed=0`. In the second, a plain Ubuntu and a RHEL VM were prepared by Run
@@ -422,22 +460,33 @@ Then either:
   every key the account needs, one per line; on a seeded controller that
   includes the service key, saved as `~/svc_ansible.pub` on the machine that
   runs `az`. Run it from the guide's folder (the repository root), not from
-  `platforms/azure`, because the `@` path is relative to it:
+  `platforms/azure`, because the `@` path is relative to it. Type the password
+  twice at the second line:
 
 ```bash
-az vm run-command create -g RESOURCE_GROUP --vm-name VM_NAME --name onboard \
-  --script @onboard/existing/onboard-linux.sh \
-  --parameters ONBOARD_PUBLIC_KEYS="$(cat ~/svc_ansible.pub ~/.ssh/ansible_lab.pub)" \
-    ONBOARD_CONTROLLER_ADDRESS=CONTROLLER_PRIVATE_ADDRESS \
-  --protected-parameters ONBOARD_PASSWORD_HASH="$(openssl passwd -6)" \
-  --timeout-in-seconds 900
-az vm run-command show -g RESOURCE_GROUP --vm-name VM_NAME --name onboard \
-  --instance-view --query instanceView.output -o tsv
-az vm run-command delete -g RESOURCE_GROUP --vm-name VM_NAME --name onboard --yes
+group=RESOURCE_GROUP vm=VM_NAME controller=CONTROLLER_PRIVATE_ADDRESS
+hash=$(openssl passwd -6)
+test -n "$hash" || echo 'The two entries differed. Run the line above again.'
 ```
 
-Leave out `~/.ssh/ansible_lab.pub` if you use no CLI key; leave out
-`~/svc_ansible.pub` only on a controller you set up by hand.
+```bash
+az vm run-command create -g "$group" --vm-name "$vm" --name onboard \
+  --location "$(az vm show -g "$group" -n "$vm" --query location -o tsv)" \
+  --script @onboard/existing/onboard-linux.sh \
+  --parameters ONBOARD_PUBLIC_KEYS="$(cat ~/svc_ansible.pub)" \
+    ONBOARD_CONTROLLER_ADDRESS="$controller" \
+  --protected-parameters ONBOARD_PASSWORD_HASH="$hash" \
+  --timeout-in-seconds 900
+az vm run-command show -g "$group" --vm-name "$vm" --name onboard \
+  --instance-view --query instanceView.output -o tsv
+az vm run-command delete -g "$group" --vm-name "$vm" --name onboard --yes
+```
+
+For the next VM only `vm=` changes. Without `--location` Azure looks for the VM in the
+resource group's region and answers `The entity was not found in this Azure location`
+when it is in another. If the account needs a key for the command line too, name its file
+behind the first, such as `~/.ssh/ansible_lab.pub`; on a controller you set up by hand
+that is the only one.
 Pass each parameter as `NAME=value`; in the test the form `name=X value=Y`
 created parameters literally called `name` and `value`, and the script saw
 none. Two keys in one parameter arrived intact. While `az` runs, other
@@ -545,60 +594,173 @@ deallocated two targets together in 54 seconds and started them in 84.
 ## Optional Do: the vendor STIG lessons on Azure targets
 
 [Chapter 9](09-security-benchmarks.md#the-seeded-stig-templates) describes the
-two STIG playbooks, and they run unchanged against Azure targets. Four things
-are specific to Azure.
+two STIG playbooks, and they run unchanged against Azure targets. The rest of
+this section is specific to Azure.
 
-**Ubuntu needs the Ubuntu Pro image.** The Ubuntu Security Guide ships only
-through Ubuntu Pro. Azure's Ubuntu Pro image attaches Pro by itself and adds
-Pro's charge to the VM's hourly price. Use it for an Ubuntu STIG target:
+**Ubuntu needs Ubuntu Pro.** The Ubuntu Security Guide ships only through Ubuntu
+Pro, which adds its charge to the VM's hourly price. For a new VM use Azure's
+Ubuntu Pro image, which attaches Pro by itself in the first minutes:
 
 ```yaml
 image: {publisher: Canonical, offer: ubuntu-24_04-lts, sku: ubuntu-pro, version: latest}
 ```
 
-Then enable the tool once, through Run Command or SSH:
-`sudo pro enable usg && sudo apt-get install -y usg`. On the plain `server`
-image, the audit stops for that host with the explanation chapter 9 describes.
-
-**Take the recovery point as a disk snapshot.** An incremental snapshot of
-the OS disk costs little and is quick to take:
+A VM made from Canonical's plain image gets Pro where it is. This cannot be
+undone:
 
 ```bash
-disk=$(az vm show -g RESOURCE_GROUP -n lab-alma \
-  --query storageProfile.osDisk.managedDisk.id -o tsv)
-az snapshot create -g RESOURCE_GROUP -n snap-lab-alma-pre-stig \
-  --source "$disk" --incremental true
+az vm update -g RESOURCE_GROUP -n VM_NAME --license-type UBUNTU_PRO
 ```
 
-It is in the same resource group. `remove.yml` then removes the lab's own
-resources, lists the snapshot as left over and keeps the group; delete the
-snapshot when you no longer need it and run `remove.yml` again, as the test did.
+Then run `sudo pro auto-attach` on the VM, and again when it fails in the first
+minutes. The Pro image needs that command too when `sudo pro status` still says that
+the machine is not attached, as on one of three VMs. **STIG audit** then installs
+Canonical's tool itself. On a machine without Pro the audit stops with the explanation
+chapter 9 describes.
 
-**The Azure administrator loses sudo.** cloud-init gives the administrator
-passwordless sudo in `/etc/sudoers.d/90-cloud-init-users`, and the
-administrator has no password. The vendor STIG comments that rule out, so after
-remediation an administrator with an RSA key can log in but not use sudo; on
-Enterprise Linux, an administrator's Ed25519 key stops working entirely,
-because the `FIPS:STIG` crypto policy refuses it. `svc_ansible`, with its RSA
-key and its own password, keeps working. The Azure VM agent kept reporting
-`Ready` and Run Command still ran as root on every hardened target, so Run
-Command is the way back in: to set an administrator password, to change
-`svc_ansible`'s, to rerun the onboarding script, or to unlock `svc_ansible`
-with `faillock --user svc_ansible --reset` after three wrong sudo passwords
-locked it; the STIG sets no automatic unlock.
+**Take the recovery point as disk snapshots:** after you have prepared the machine
+as [the audit's list](09-security-benchmarks.md#the-seeded-stig-templates) says, and
+before you start the job. This block takes all disks of each VM you name in the
+second line. The names begin with the time in UTC, so every run makes new points. Two
+VMs took 42 seconds:
 
-**Passwords expire on Enterprise Linux.** On AlmaLinux, Rocky Linux and RHEL
-the STIG sets a 60-day maximum password age on existing accounts,
-`svc_ansible` included; `sudo chage -l svc_ansible` shows the date. Before it
-passes, run `onboard-linux.sh` through Run Command with a new hash, pasted as
-`PASSWORD_HASH` or passed as the protected `ONBOARD_PASSWORD_HASH`, which
-also restarts the 60 days, and update the copy Semaphore or your inventory
-uses. Once the password has expired, `svc_ansible` cannot log in without a
-terminal at all: in the test, Ping itself failed with `Password change
-required but no TTY available`, and the same Run Command with a new hash
-brought the account back. The bootstrap playbook cannot do this on a hardened
-target, because it logs in as the administrator, who no longer has sudo. The
-Ubuntu STIG left the account's password age unchanged.
+```bash
+group=RESOURCE_GROUP point=$(date -u +%y%m%d-%H%M)
+for vm in lab-alma lab-rhel; do
+  region=$(az vm show -g "$group" -n "$vm" --query location -o tsv)
+  az vm show -g "$group" -n "$vm" -o tsv \
+    --query '[[storageProfile.osDisk], storageProfile.dataDisks][].[name, managedDisk.id]' |
+  while read -r name disk; do
+    az snapshot create -g "$group" -n "$point-$name" --location "$region" \
+      --source "$disk" --incremental true -o none < /dev/null
+  done
+done
+az snapshot list -g "$group" --query "[?starts_with(name, '$point-')].[name, provisioningState]" -o tsv
+```
+
+A snapshot of a running VM has what is on the disk at that moment. One that was
+taken while a job was installing packages came back with a library missing, so take
+it while no job runs. The disks of one VM are saved one after the other: stop an
+application that writes to several first. Delete old points in the portal under
+**Snapshots**, because each one costs storage. `remove.yml` lists those that are left and
+keeps the resource group.
+
+**The way back,** when nobody can log in any more: give the VM a new system disk made
+from the snapshot. It keeps its address and host keys, and its data disks stay as they
+are. Choose the newest one of this VM from the list, which has system disks only and the
+newest last:
+
+```bash
+az snapshot list -g RESOURCE_GROUP --query "sort_by([?osType], &timeCreated)[].[timeCreated, name]" -o tsv
+```
+
+A VM in an availability zone needs its zone for the new disk, which this block reads. It
+stops at the first step that fails:
+
+```bash
+group=RESOURCE_GROUP vm=lab-alma snapshot=NAME_FROM_THE_LIST
+new="$vm-os-$(date -u +%y%m%d-%H%M)"
+region=$(az vm show -g "$group" -n "$vm" --query location -o tsv)
+zone=$(az vm show -g "$group" -n "$vm" --query 'zones[0]' -o tsv)
+az disk create -g "$group" -n "$new" --location "$region" ${zone:+--zone "$zone"} \
+  --source "$snapshot" --sku StandardSSD_LRS &&
+  az vm deallocate -g "$group" -n "$vm" &&
+  az vm update -g "$group" -n "$vm" --os-disk "$new" &&
+  az vm start -g "$group" -n "$vm"
+```
+
+A RHEL VM that did not start any more was back in two and a half minutes. Another
+took fourteen, because Azure waits for a VM that does not answer its request to stop:
+let `az vm deallocate` finish. The replaced disk stays in the resource group. Delete
+it when the VM is fine.
+
+**With [Azure Backup](#do-back-up-with-azure-backup)** you need no snapshots. Start a
+backup by hand when the machine is prepared, and answer the job's prompt when the backup
+says `Completed`. It holds all disks of the VM.
+
+**In FIPS mode Run Command stops working, until you opt the VM in.** FIPS mode is
+a CAT I rule. On Oracle Linux 9 the vendor's fixes switch it on. Elsewhere you do it
+yourself, with `sudo fips-mode-setup --enable` on RHEL or `sudo pro enable fips-updates`
+on Ubuntu Pro, and a restart. From then on Run Command ends with `decrypting
+protected settings` and `unsupported`, while the portal still shows the agent as
+**Ready**. Set this property first, or afterwards from outside, which repaired a
+VM within a minute:
+
+```bash
+az rest --method patch \
+  --url "$(az vm show -g RESOURCE_GROUP -n VM_NAME --query id -o tsv)?api-version=2024-11-01" \
+  --body '{"properties":{"additionalCapabilities":{"enableFips1403Encryption":true}}}'
+```
+
+[Microsoft's page](https://learn.microsoft.com/azure/virtual-machines/extensions/agent-linux-fips)
+explains it. Then try Run Command, before you need it. In the first minute it can
+still fail with the same message or with `Conflict`: wait and try again.
+
+**RHEL's image has small file systems.** `/` has 2 GB, `/home` 1 GB and `/var`
+10 GB, and more than half of the disk is unused. On a hardened machine
+[a full `/var` ends in single-user mode](09-security-benchmarks.md#the-audit-log-needs-room).
+Enlarge it while the VM runs: `sudo lvextend -r -L +20G /dev/rootvg/varlv`.
+
+**Two services fail in Azure's images from the first start,** and the Health report
+names them every day until you switch them off. On sizes with an AMD processor, such
+as `Standard_D2as_v6`, `mcelog` does not support it on RHEL and Oracle Linux:
+
+```bash
+sudo systemctl disable --now mcelog; sudo systemctl reset-failed mcelog
+```
+
+On Oracle Linux with [accelerated networking](https://learn.microsoft.com/azure/virtual-network/accelerated-networking-how-it-works),
+`NetworkManager-wait-online` waits a minute at every start for the second interface,
+which never gets an address of its own. This stops NetworkManager from connecting
+interfaces that have no configuration. In the test the next start took 15 seconds
+instead of 77:
+
+```bash
+printf '[main]\nno-auto-default=*\n' | sudo tee /etc/NetworkManager/conf.d/90-azure.conf
+```
+
+**An administrator without a password would lose `sudo`.** cloud-init gives the
+administrator passwordless `sudo` in `/etc/sudoers.d/90-cloud-init-users`, and the
+vendor's fixes comment that rule out. **STIG apply** does not start before somebody keeps
+`sudo`, as [the audit's list](09-security-benchmarks.md#the-seeded-stig-templates) says.
+On Enterprise Linux an administrator's Ed25519 key stops working as well, because the
+STIG's crypto policy refuses it. `svc_ansible`, with its RSA key and its own password,
+keeps working.
+
+**Where nobody has `sudo` any more,** as on a machine that an earlier release hardened,
+Run Command is the way back in. It still ran as root on every hardened target, in FIPS
+mode with the setting above. Use it to set an administrator's password and add the
+account to `wheel`, to change `svc_ansible`'s password, to rerun the onboarding script, or
+to unlock `svc_ansible` with `faillock --user svc_ansible --reset` after three wrong sudo
+passwords locked it; the STIG sets no automatic unlock.
+
+**Run Command renews `svc_ansible`'s password when its last day is over.** On Enterprise
+Linux the STIG gives the password [such a day](09-security-benchmarks.md#passwords-get-a-last-day),
+and after it Ansible cannot log in. Before it, the job
+[**Set the sudo password**](08-operations.md#set-or-renew-the-sudo-password) does it for
+every machine at once. The one command from the controller does it as well where the
+administrator still has `sudo`. Otherwise
+run `onboard-linux.sh` through Run Command with a new hash, pasted as
+`PASSWORD_HASH` or passed as the protected `ONBOARD_PASSWORD_HASH`. A new hash of
+the same password will do; the days start again, and Semaphore needs no change.
+In the test, Ping failed with `Password change
+required but no TTY available` once the password had expired, and the Run Command
+with a new hash brought the account back. The Ubuntu STIG left the account's
+password age unchanged.
+
+**Entra ID login goes on working.** After the fixes, real accounts signed in with
+`az ssh vm` on RHEL 9.9, Oracle Linux 9.8 and Ubuntu Pro 24.04, in FIPS mode as
+well, and so did somebody who had never signed in there before. Two things change:
+administrators reach `sudo` through the local administrator, and on Enterprise Linux some fixes for
+passwords and lockouts refuse until the machine is prepared.
+[Chapter 9](09-security-benchmarks.md#machines-whose-pam-files-another-product-changed)
+has both.
+
+**A quiet SSH connection to Ubuntu breaks off.** The fixes let the server wait ten
+minutes before it checks a connection, and Azure drops one over a public address
+sooner. In the test a command that printed nothing for five and a half minutes
+never came back. Put `ServerAliveInterval 60` for these VMs into your
+workstation's `~/.ssh/config`.
 
 What the test saw, with the reboot approved:
 
@@ -610,15 +772,80 @@ What the test saw, with the reboot approved:
 | Rocky Linux 9.8, `stig` | 264 → 27 | 159 → 401 |
 
 The October run reproduced the first three rows exactly and added Rocky
-Linux.
-
-After remediation, `svc_ansible` still logged in with its RSA key and used
+Linux. After those runs `svc_ansible` still logged in with its RSA key and used
 sudo with its password, and Ping, Baseline and Webserver applied and then
-repeated with `changed=0` on all three. The targets print the DoD login banner
-and, on Enterprise Linux, use the `FIPS:STIG` crypto policy without FIPS mode.
-A second remediation pass on RHEL, run from Semaphore, went from 16 failing
-rules to 13, so a first pass leaves a short list for manual decisions rather
-than converging with repetition.
+repeated with `changed=0`. The targets print the DoD login banner and, on
+Enterprise Linux, used the `FIPS:STIG` crypto policy without FIPS mode.
+
+[On December 27, 2026](validation/2026-12-azure.md), with newer images, newer
+content and Entra ID login on every VM, the failing rules went down like this. The first
+and the third row had the two passes of the fixes that **STIG apply** makes since then:
+
+| Target, `stig` | Failing rules before → after |
+| --- | --- |
+| RHEL 9.9, prepared as chapter 9 shows for Entra ID login | 258 → 11 |
+| RHEL 9.9 after DISA's own role | 81 → 14 |
+| Oracle Linux 9.8, one file system for everything | 267 → 25 |
+| Ubuntu Pro 24.04, `stig-v1r6` | 68 → 9 |
+
+The crypto policy was `FIPS` this time, and Oracle Linux was in FIPS mode afterwards.
+The last message of an apply says whether a second one would close more. Then work
+through what is left by hand; the log
+[groups it](09-security-benchmarks.md#what-each-open-rule-needs-next).
+
+## Do: delete or replace a VM
+
+**Azure gives the private address of a deleted VM to the next new one in that subnet.** In
+the test it did so every time. The controller still knows the old machine at that address
+and refuses the new one. So when you delete a VM in the portal, retire it on the
+controller as well. **Where: the controller, in the guide's folder:**
+
+```bash
+sudo bash controller/remove-target.sh --name NAME
+ssh-keygen -R VM_ADDRESS
+```
+
+The first command removes the machine from Lab or Prod, with the host key that Semaphore
+trusts. The second removes the key from your own account, which the one command uses.
+
+## Do: back up with Azure Backup
+
+It makes recovery points on a schedule without stopping anything. Protect the controller
+with it first: it holds the key and the sudo password of every machine. A vault serves
+the VMs of its own region:
+
+```bash
+group=RESOURCE_GROUP vm=VM_NAME
+region=$(az vm show -g "$group" -n "$vm" --query location -o tsv)
+az backup vault create -g "$group" -n "vault-$region" --location "$region"
+az backup protection enable-for-vm -g "$group" --vault-name "vault-$region" \
+  --vm "$(az vm show -g "$group" -n "$vm" --query id -o tsv)" --policy-name EnhancedPolicy
+```
+
+`EnhancedPolicy` is Azure's own; look at its times and its retention in the vault, and
+start the first backup there with **Backup now**. The first one of a RHEL VM took
+54 minutes.
+
+After the vendor's STIG the backups went on, on RHEL 9.9, in FIPS mode as well, and on
+Ubuntu Pro.
+
+**To go back** Azure needs a storage account in the VM's region, for copies during the
+restore. Make it before you need it, under a name of small letters and digits that nobody
+else has:
+
+```bash
+group=RESOURCE_GROUP vm=VM_NAME storage=STORAGE_NAME
+region=$(az vm show -g "$group" -n "$vm" --query location -o tsv)
+az storage account create -g "$group" -n "$storage" --location "$region" \
+  --sku Standard_LRS --min-tls-version TLS1_2
+```
+
+Then stop the VM, open its recovery points, and choose **Restore VM**, **Replace
+existing** and that storage account. When the job says `Completed`, start the VM: it stays
+stopped until then. A hardened RHEL VM was back after 24 minutes with its address, its
+applications, the sign-ins with Entra ID and Run Command.
+[Chapter 10](10-recovery.md#after-going-back-to-an-earlier-point) says what to look at on a
+controller that went back.
 
 ## Do: stop compute, and remove the lab
 

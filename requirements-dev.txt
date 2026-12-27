@@ -1,4 +1,5 @@
 # Use a separate Python 3.12 virtual environment for source validation.
-ansible-core==2.21.4
-ansible-lint==26.9.0
-PyYAML==6.0.3
+ansible-core==2.21.7
+ansible-lint==26.11.1
+cryptography==50.0.2
+PyYAML==6.0.5

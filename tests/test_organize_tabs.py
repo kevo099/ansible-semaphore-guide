@@ -68,7 +68,7 @@ class OrganizeTabsTests(unittest.TestCase):
         (backup,) = self.backup.glob("semaphore-tabs-*.json")
         self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
         saved = json.loads(backup.read_text())
-        self.assertEqual(len(saved["templates"]), 24)
+        self.assertEqual(len(saved["templates"]), len(seed.LESSONS))
         self.assertEqual(saved["views"][-2]["title"], "Operations")
         fake.calls.clear()
         self.apply(fake)
@@ -98,6 +98,23 @@ class OrganizeTabsTests(unittest.TestCase):
         self.assertEqual(fake.named("Ping")["view_id"], private["id"])
         self.assertIsNone(fake.named("Custom")["view_id"])
         self.assertIsNone(next(t["view_id"] for t in fake.templates.values() if t["repository_id"] == 8))
+
+    def test_the_prod_tab_and_its_jobs_stay_as_they_are(self):
+        fake = project()
+        fake.inventories.append({"id": 40, "name": "Prod", "type": "file", "repository_id": 3,
+                                 "inventory": seed.PROD_INVENTORY})
+        state = seed.read_for_renames(fake, found(fake), fake.user)
+        seed.apply_update(fake, state, seed.plan_for(state), self.backup, say=lambda _text: None)
+
+        def prod():
+            return ([dict(v) for v in fake.views if v["title"] == "Prod"],
+                    [copy.deepcopy(t) for t in fake.templates.values() if t["inventory_id"] == 40])
+
+        before = prod()
+        self.assertEqual((len(before[0]), len(before[1])), (1, len(seed.PROD_LESSONS)))
+        self.apply(fake)
+        self.assertEqual(prod(), before)
+        self.assertEqual([title for title in order(fake) if title != "Prod"], ["All"] + [title for title, _ in seed.VIEWS])
 
     def test_shared_filtered_and_ambiguous_tabs_require_review(self):
         for case in ("shared", "filtered", "duplicate", "hidden", "wrong_playbook"):
@@ -172,3 +189,17 @@ class OrganizeTabsTests(unittest.TestCase):
         seed.apply_update(fake, old, changes, self.backup)
         self.assertFalse(fake.writes())
         self.assertEqual(order(fake), ["All"] + [title for title, _ in seed.PREVIOUS_VIEWS])
+
+    def test_a_job_that_a_release_adds_goes_on_its_tab_while_the_controller_keeps_the_earlier_ones(self):
+        fake = project()
+        added = "Set the sudo password"
+        del fake.templates[fake.named(added)["id"]]
+        old = found(fake)
+        changes = seed.plan_for(old)
+        self.assertEqual((changes["templates"], changes["views"]), ([added], []))
+        seed.apply_update(fake, old, changes, self.backup)
+        self.assertEqual(order(fake), ["All"] + [title for title, _ in seed.PREVIOUS_VIEWS])
+        self.assertEqual(fake.named(added)["view_id"], view_id(fake, menus.PREVIOUS[added]))
+        # Organizing the tabs afterwards leaves it on the tab of today.
+        self.apply(fake)
+        self.assertEqual(fake.named(added)["view_id"], view_id(fake, seed.VIEW_OF[added]))

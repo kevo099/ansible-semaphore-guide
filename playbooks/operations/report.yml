@@ -1,16 +1,27 @@
 ---
 # Read-only. Without sudo it runs right after Ping, before Semaphore holds a
 # sudo password, and it never changes a host, with or without check mode.
-# Something that needs attention is reported, never failed; a host fails only
-# when it cannot be read.
-- name: Report the health of each lab machine
-  hosts: lab
+# Something that needs attention is reported and does not fail the host, unless
+# report_attention_fails asks for that. Without it a host fails only when it cannot be read.
+- name: Report the health of each machine
+  # Lab, unless the run reads an inventory that holds only Prod, inventories/prod.ini.
+  hosts: "{{ 'prod' if 'prod' in groups and 'lab' not in groups else 'lab' }}"
   become: false
   gather_facts: false
   vars:
     # At or above these, the last line asks for attention.
     report_disk_limit: 90
     report_memory_limit: 90
+    # The number of pending updates; 0 never asks for them. Where all machines are patched every
+    # week, that leaves the reasons that cannot wait for the next Patch.
+    report_update_limit: 1
+    # So it does for package data this many days old, which says little about today's
+    # updates, and for a password of the login account that ends within this many days.
+    report_package_days: 2
+    report_password_days: 14
+    # true ends the job in error when a machine needs attention, after every machine's report.
+    # Semaphore sends its e-mail alert only for a job that failed.
+    report_attention_fails: false
     # The failed units named in the summary; the count covers all of them.
     report_units_shown: 5
     # Worked out from what the tasks below read, when the summary uses them.
@@ -26,9 +37,12 @@
     report_memory_percent: >-
       {{ (100 - report_memory_available | int * 100 / report_memory_total | int) | round | int
          if report_memory_total | int > 0 else 0 }}
-    # df prints a header, then size, used, available and use%, in MiB.
-    report_root: "{{ report_root_fs.stdout_lines[-1].split() }}"
-    report_root_percent: "{{ report_root[3] | replace('%', '') | int }}"
+    # df prints a header, then size, used, available, use% and the mount point of each file system, in
+    # MiB. The fullest one counts: where /var or /var/log/audit has one of its own, / hardly fills.
+    report_disks: "{{ report_disk_fs.stdout_lines[1:] | map('split') | list }}"
+    report_disk_percents: "{{ report_disks | map(attribute=3) | map('replace', '%', '') | map('int') | list }}"
+    report_disk_percent: "{{ report_disk_percents | max }}"
+    report_disk: "{{ report_disks[report_disk_percents.index(report_disk_percents | max)] }}"
     report_failed_units: >-
       {{ report_failed.stdout_lines | default([]) | map('regex_replace', '^[●\s]*(\S+).*$', '\1')
          | select | list }}
@@ -36,7 +50,10 @@
       {{ 'unknown, systemctl could not list them' if report_failed.rc | default(1) != 0
          else (report_failed_units | length) ~ ((': ' ~ report_failed_units[:report_units_shown] | join(', ')
          ~ (', ...' if report_failed_units | length > report_units_shown else '')) if report_failed_units else '') }}
-    # The newest kernel is the one installed last, as dnf installs kernels side by side.
+    # The newest kernel is the one installed last, as dnf installs kernels side by side. Oracle
+    # Linux can have two kinds, its own UEK and the one of RHEL: the running one is compared
+    # with its own kind.
+    report_kernel_package: "{{ 'kernel-uek-core' if 'uek' in ansible_facts['kernel'] else 'kernel-core' }}"
     report_kernel_newest: >-
       {{ (report_kernels.stdout_lines | sort | last).split()[1]
          if report_kernels.rc | default(1) == 0 and report_kernels.stdout_lines | default([]) else '' }}
@@ -52,17 +69,49 @@
       {{ 'unknown' if report_clock.rc | default(1) != 0
          else ('synchronized' if 'NTPSynchronized=yes' in report_clock.stdout_lines
          else 'not synchronized, time service ' ~ ('active' if 'NTP=yes' in report_clock.stdout_lines else 'inactive')) }}
-    # -1 means not checked: the local package data could not be read without sudo.
+    # -1 means not checked: the local package data could not be read without sudo. A line with
+    # a blank is a notice of a dnf plugin, as Red Hat's prints one, and no package.
     report_packages: "{{ report_apt if ansible_facts['os_family'] == 'Debian' else report_dnf }}"
     report_update_count: >-
       {{ -1 if report_packages.rc | default(1) != 0
          else (report_packages.stdout_lines | select('match', 'Inst ') | list | length
-         if ansible_facts['os_family'] == 'Debian' else report_packages.stdout_lines | select | unique | list | length) }}
+         if ansible_facts['os_family'] == 'Debian'
+         else report_packages.stdout_lines | select('match', '\S+$') | unique | list | length) }}
+    # That count says nothing about updates published since the data was refreshed, so its age
+    # counts as well; -1 means that there is no data. On Ubuntu the oldest source decides:
+    # enabling a service of Ubuntu Pro, for example, refreshes only that service's own.
+    report_dnf_checked: >-
+      {{ report_dnf.stderr | default('')
+         | regex_search('Last metadata expiration check: (?:(\d+) days?, )?(\d+):', '\1', '\2') or [] }}
+    report_data_hours: >-
+      {{ (report_dnf_checked[0] | int * 24 + report_dnf_checked[1] | int if report_dnf_checked else -1)
+         if ansible_facts['os_family'] == 'RedHat'
+         else ([ansible_facts['date_time']['epoch'] | int - report_sources.files | map(attribute='ctime') | min | int, 0]
+         | max // 3600 if report_sources.files | default([]) else -1) }}
+    report_data_is_new: "{{ 0 <= report_data_hours | int < report_package_days | int * 24 }}"
+    report_data_text: >-
+      {{ 'no package data' if report_data_hours | int < 0
+         else 'package data %d d %d h old' | format(report_data_hours | int // 24, report_data_hours | int % 24) }}
     report_updates_text: >-
       {{ 'not checked; the local package data could not be read without sudo' if report_update_count | int < 0
-         else (report_update_count | string if report_update_count | int > 0 else 'none') }}
+         else ('%s (%s)' | format(
+         (report_update_count if report_update_count | int > 0 else 'none') if report_data_is_new
+         else ('at least ' ~ report_update_count if report_update_count | int > 0 else 'unknown'), report_data_text)) }}
+    # chage answers with a date, with never, or that the password must be changed. Up to that
+    # date the job Set the sudo password starts its days anew; later no job can log in.
+    report_password: >-
+      {{ (report_chage.stdout | default('') | regex_search('Password expires\s*:\s*(.+)', '\1') or ['unknown']) | first | trim }}
+    report_password_left: >-
+      {{ (report_password | to_datetime('%Y-%m-%d') - ansible_facts['date_time']['date'] | to_datetime('%Y-%m-%d')).days
+         if report_password is match('[0-9]') else '' }}
+    report_password_text: >-
+      {{ {'never': 'never expires', 'unknown': 'expiry unknown, chage could not read it',
+          'password must be changed': 'must be changed at the next login'}[report_password]
+         | default(report_password if report_password_left | string == ''
+         else ('expired on ' ~ report_password if report_password_left | int < 0
+         else 'expires on ' ~ report_password ~ ', in ' ~ report_password_left ~ ' day(s)')) }}
     report_attention: >-
-      {{ (['root file system ' ~ report_root_percent ~ '% full'] if report_root_percent | int >= report_disk_limit else [])
+      {{ (['file system ' ~ report_disk[4] ~ ' ' ~ report_disk_percent ~ '% full'] if report_disk_percent | int >= report_disk_limit else [])
          + (['memory ' ~ report_memory_percent ~ '% used'] if report_memory_percent | int >= report_memory_limit else [])
          + (['failed systemd units could not be listed'] if report_failed.rc | default(1) != 0
          else ([(report_failed_units | length) ~ ' failed systemd unit(s)'] if report_failed_units else []))
@@ -70,7 +119,13 @@
          + (['reboot need unknown'] if report_reboot == 'unknown' else [])
          + (['time synchronization unknown'] if report_time == 'unknown'
          else (['clock ' ~ report_time] if report_time != 'synchronized' else []))
-         + ([(report_update_count | string) ~ ' package update(s) pending'] if report_update_count | int > 0 else []) }}
+         + ([(report_update_count | string) ~ ' package update(s) pending']
+         if 0 < report_update_limit | int <= report_update_count | int else [])
+         + ([('package updates not checked' if report_update_count | int < 0 else report_data_text) ~ ', run Patch preview']
+         if report_update_count | int < 0 or not report_data_is_new else [])
+         + (['password of ' ~ ansible_facts['user_id'] ~ ' ' ~ report_password_text
+         ~ (', run Set the sudo password' if report_password_left | int(-1) >= 0 else ', set it again as docs/runbooks.md shows')]
+         if report_password not in ['never', 'unknown'] and report_password_left | int <= report_password_days | int else []) }}
   pre_tasks:
     - name: Check scope and supported operating system
       ansible.builtin.import_tasks: ../tasks/preflight.yml
@@ -86,12 +141,19 @@
         src: /proc/meminfo
       register: report_meminfo
 
-    - name: Measure the root file system
+    # Every one on the machine's own disks. Left out are network shares, which belong to another
+    # machine, file systems in memory, and images that are full by design: snap packages, containers'
+    # layers and discs, such as the one that Azure hands a new VM its settings on.
+    - name: Measure every local file system
       ansible.builtin.command:
         # Quoted: in a YAML list in brackets, a bare comma would split the option.
-        argv: [df, '--output=size,used,avail,pcent', --block-size=1M, /]
-      register: report_root_fs
+        argv: [df, --local, '--output=size,used,avail,pcent,target', --block-size=1M, --exclude-type=tmpfs,
+               --exclude-type=devtmpfs, --exclude-type=efivarfs, --exclude-type=squashfs, --exclude-type=overlay,
+               --exclude-type=iso9660, --exclude-type=udf]
+      register: report_disk_fs
       changed_when: false
+      # df also ends with an error when one of them does not answer, and still lists the others.
+      failed_when: report_disk_fs.stdout_lines | default([]) | length < 2
       check_mode: false
 
     # The probes below may fail without failing the host; the summary then says unknown.
@@ -114,7 +176,7 @@
     # Here the running kernel is compared with the newest installed one instead.
     - name: List the installed Enterprise Linux kernels # noqa: command-instead-of-module
       ansible.builtin.command:
-        argv: [rpm, -q, --queryformat, '%{INSTALLTIME} %{VERSION}-%{RELEASE}.%{ARCH}\n', kernel-core]
+        argv: [rpm, -q, --queryformat, '%{INSTALLTIME} %{VERSION}-%{RELEASE}.%{ARCH}\n', "{{ report_kernel_package }}"]
       register: report_kernels
       changed_when: false
       failed_when: false
@@ -140,16 +202,43 @@
       check_mode: false
       when: ansible_facts['os_family'] == 'Debian'
 
-    # dnf --cacheonly lets an account without sudo read the system's metadata cache.
+    # dnf --cacheonly lets an account without sudo read the system's metadata cache. Without
+    # --quiet it also says when it last checked the enabled repositories. A repository that
+    # signs its metadata, as Microsoft's does, would ask each account to accept its key. root
+    # verified that data when it fetched it, and this query only counts.
     - name: Count pending Enterprise Linux updates from the cached metadata
       ansible.builtin.command:
-        argv: [timeout, '120', dnf, --cacheonly, --quiet, repoquery, --upgrades, --latest-limit=1,
-               --queryformat, '%{name}.%{arch}']
+        argv: [timeout, '120', dnf, --cacheonly, '--setopt=*.repo_gpgcheck=0', repoquery, --upgrades,
+               --latest-limit=1, --queryformat, '%{name}.%{arch}']
+      environment:
+        LC_ALL: C
       register: report_dnf
       changed_when: false
       failed_when: false
       check_mode: false
       when: ansible_facts['os_family'] == 'RedHat'
+
+    # apt sets the change time of a source's Release file whenever its server answers, also
+    # when there is nothing new.
+    - name: Read when each Ubuntu package source last answered
+      ansible.builtin.find:
+        paths: /var/lib/apt/lists
+        patterns: '*Release'
+      register: report_sources
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # Any account may ask chage about itself. Once this password has expired, SSH refuses the
+    # key as well, and every job fails here. A STIG apply on Enterprise Linux gives every
+    # password such a limit.
+    - name: Read when this account's own password expires
+      ansible.builtin.command:
+        argv: [chage, --iso8601, --list, "{{ ansible_facts['user_id'] }}"]
+      environment:
+        LC_ALL: C
+      register: report_chage
+      changed_when: false
+      failed_when: false
+      check_mode: false
 
     - name: Summarize each host
       ansible.builtin.debug:
@@ -158,16 +247,25 @@
             {{ inventory_hostname }}: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }},
             kernel {{ ansible_facts['kernel'] }}, up {{ report_uptime_text }}
           - >-
-            Root file system: {{ report_root_percent }}% used, {{ report_root[2] }} MiB free of {{ report_root[0] }} MiB.
+            File system {{ report_disk[4] }}: {{ report_disk_percent }}% used, {{ report_disk[2] }} MiB free of {{ report_disk[0] }} MiB.
             Memory: {{ report_memory_percent }}% used, {{ report_memory_available }} MiB available of
             {{ report_memory_total }} MiB.
           - "Failed systemd units: {{ report_failed_text }}"
           - "Reboot pending: {{ report_reboot_text }}"
           - "Time: {{ report_time }}"
           - "Pending package updates: {{ report_updates_text }}"
+          - "Password of {{ ansible_facts['user_id'] }}: {{ report_password_text }}"
 
     - name: Say whether each host needs attention
       ansible.builtin.debug:
         msg: >-
           {{ inventory_hostname }}: {{ 'OK' if not report_attention
           else 'needs attention: ' ~ report_attention | join('; ') }}
+
+    # The last task, so every machine has its report by now, and none stops another's.
+    - name: End in error for a machine that needs attention, where that was asked for
+      ansible.builtin.fail:
+        msg: "{{ inventory_hostname }} needs attention: {{ report_attention | join('; ') }}"
+      when:
+        - report_attention_fails | bool
+        - report_attention | length > 0

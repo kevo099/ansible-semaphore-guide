@@ -1,23 +1,34 @@
 ---
 # Imported before fact gathering, so a missing --limit fails before SSH.
-- name: Require an explicit lab target
+- name: Require an explicit target in one environment
   ansible.builtin.assert:
     that:
       - ansible_limit | default('') | length > 0
       - ansible_limit | default('') not in ['all', '*']
+      # Only a run that reads several files can find a machine on both sides. In lab.ini alone
+      # a group named prod is the reader's own.
+      - >-
+        inventory_hostname not in groups.get('lab', []) or inventory_hostname not in groups.get('prod', []) or
+        (ansible_inventory_sources | length == 1 and ansible_inventory_sources[0] is not directory)
     fail_msg: >-
-      Choose a host or lab group with --limit, for example --limit lab-ubuntu
-      or --limit lab. Every play is also restricted to the lab inventory group.
+      Choose a host or group with --limit, for example --limit lab-ubuntu or
+      --limit lab; in Semaphore, under Limit in the Run dialog. Every play is also
+      restricted to the inventory's lab group, or to prod when the run reads
+      inventories/prod.ini. A host cannot be in both files. Nothing was changed.
     quiet: true
 
 # Both probes only read, so they run without sudo, as in ping.yml. A STIG run can
 # then skip or refuse another system's host before sending it a sudo password it
-# may not accept; on a STIG-hardened host each wrong one counts toward faillock.
+# may not accept; on a STIG-hardened host each wrong one counts toward faillock. The
+# variable keeps it that way where an inventory sets ansible_become, which would win over
+# the keyword: the fact user_id then named root and not the account the run logs in with.
 - name: Gather operating-system facts
   ansible.builtin.setup:
     gather_subset:
       - min
   become: false
+  vars:
+    ansible_become: false
 
 - name: Reject operating systems outside this lesson
   ansible.builtin.assert:
@@ -26,12 +37,12 @@
         (ansible_facts['distribution'] == 'Ubuntu' and
          ansible_facts['distribution_version'] == '24.04' and
          ansible_facts['os_family'] == 'Debian') or
-        (ansible_facts['distribution'] in ['AlmaLinux', 'Rocky', 'RedHat'] and
+        (ansible_facts['distribution'] in ['AlmaLinux', 'Rocky', 'RedHat', 'OracleLinux'] and
          ansible_facts['distribution_major_version'] == '9' and
          ansible_facts['os_family'] == 'RedHat')
       - ansible_facts['service_mgr'] == 'systemd'
     fail_msg: >-
-      This lesson supports Ubuntu 24.04 and AlmaLinux, Rocky Linux or RHEL 9
+      This lesson supports Ubuntu 24.04 and AlmaLinux, Oracle Linux, Rocky Linux or RHEL 9
       with systemd. Found {{ ansible_facts['distribution'] }}
       {{ ansible_facts['distribution_version'] }} of the
       {{ ansible_facts['os_family'] }} family using
@@ -57,6 +68,8 @@
   failed_when: false
   check_mode: false
   become: false
+  vars:
+    ansible_become: false
 
 - name: Explain missing bootstrap prerequisites
   ansible.builtin.assert:

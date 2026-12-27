@@ -71,19 +71,21 @@ def group_for(release):
     distro, version = release.get("ID", ""), release.get("VERSION_ID", "")
     if distro == "ubuntu" and version == "24.04":
         return "ubuntu"
-    if distro in ("rhel", "almalinux", "rocky") and version.split(".")[0] == "9":
+    if distro in ("rhel", "almalinux", "rocky", "ol") and version.split(".")[0] == "9":
         return "enterprise_linux"
-    raise ValueError("Guide targets supported here: Ubuntu 24.04 or RHEL/AlmaLinux/Rocky 9.")
+    raise ValueError("Guide targets supported here: Ubuntu 24.04 or RHEL/AlmaLinux/Oracle Linux/Rocky 9.")
 
 def build_info(name, address, group, fingerprint):
     # Data, not a command: the controller does not trust this VM, so only its own
     # reviewed add-target.sh reads these values, and checks them again there.
     require(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", name)),
             "INVENTORY_NAME must be a plain hostname, at most 63 characters.")
-    require(name not in ("localhost", "127.0.0.1"),
+    alias = name.lower().rstrip(".")
+    require(alias not in ("localhost", "127.0.0.1"),
             name + " is Ansible's name for the controller; set INVENTORY_NAME to another name.")
     # add-target.sh refuses group names too: Ansible's own and the guide's.
-    require(name not in ("all", "ungrouped", "lab", "ubuntu", "enterprise_linux"),
+    require(alias not in ("all", "ungrouped", "lab", "ubuntu", "enterprise_linux",
+                          "prod", "prod_ubuntu", "prod_enterprise_linux"),
             name + " is also the name of an inventory group; set INVENTORY_NAME to another name.")
     ipv4(address)
     require(group in ("ubuntu", "enterprise_linux"), "Unsupported inventory group.")

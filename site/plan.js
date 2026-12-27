@@ -10,7 +10,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  var RELEASE = 'v1.16.0';
+  var RELEASE = 'v1.17.0';
   var REPOSITORY = 'https://github.com/kevo099/ansible-semaphore-guide';
   var FILE_NAME = 'controller-first-boot.yaml';
   // The controller's size from docs/stage-0-plan.md.
@@ -45,20 +45,17 @@
 #
 # The file holds no secret, and the installation prints none: the initial admin
 # password is created on the VM and stays in a root-only file there. Do not add
-# a write_files:, packages: or runcmd: of your own beside vendor data; it would
+# a write_files: or runcmd: of your own beside vendor data; it would
 # replace this file's.
 write_files:
   - path: /etc/ansible-semaphore-guide/first-boot.conf
     owner: root:root
     permissions: "0644"
     content: |
-      release=v1.16.0
+      release=v1.17.0
       admin=REPLACE_WITH_ADMIN_LOGIN
       expose=tunnel
       address=
-
-packages:
-  - git
 
 runcmd:
   - - /bin/bash
@@ -77,15 +74,23 @@ runcmd:
       value() { sed -n "s/^$1=//p" "$conf" | tr -d '\r' | sed 's/[[:space:]]*$//' | tail -n 1; }
       release=$(value release)
       admin=$(value admin)
-      [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || stop "release= in $conf must be a release tag such as v1.16.0"
+      [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || stop "release= in $conf must be a release tag such as v1.17.0"
       [[ $admin != REPLACE_WITH_ADMIN_LOGIN && $admin =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] ||
         stop "admin= in $conf must be the login of this VM's administrator; it still holds the placeholder or is empty"
       [[ $admin != root ]] || stop "admin= in $conf must be your own administrator account, not root"
       home=$(getent passwd "$admin" | cut -d: -f6) || home=
       [[ -n $home && -d $home ]] ||
         stop "this VM has no account $admin with a home folder; create the VM with that administrator, or continue by hand with docs/stage-1-controller.md"
+      # Git is not under packages: because cloud-init asks for it once, seconds after the first start, and
+      # reports an error from then on. Where the network or the package server answers later, as in one of
+      # three runs on Azure, this asks again for five minutes.
+      for _ in {1..15}; do
+        if command -v git >/dev/null || (( SECONDS > 300 )); then break; fi
+        if command -v dnf >/dev/null; then dnf -y -q install git
+        else apt-get -q update && apt-get -q -y -o DPkg::Lock::Timeout=300 install git; fi >>"$log" 2>&1 || sleep 20
+      done
       command -v git >/dev/null ||
-        stop "Git is not installed, so cloud-init could not install packages. On RHEL, register the system first. Then continue by hand with docs/stage-1-controller.md"
+        stop "Git could not be installed; the reason is in $log. On RHEL, register the system first. Then continue by hand with docs/stage-1-controller.md"
       guide=$home/ansible-semaphore-guide
       if [[ ! -d $guide/.git ]]; then
         runuser -u "$admin" -- env HOME="$home" git clone --quiet --branch "$release" "$origin" "$guide" >>"$log" 2>&1 ||
@@ -121,15 +126,15 @@ runcmd:
   var PLATFORMS = {
     proxmox: {
       label: 'Proxmox VE', hint: 'A new VM from a cloud image, with the file as vendor data.', firstBoot: true,
-      checked: 'this file ran as vendor data at a replayed first boot of RHEL 9.8 in the lab, and the qm commands are Stage 3\'s. A new VM made with exactly these commands has not run yet.'
+      checked: 'this file ran as vendor data at the first boot of new VMs from the Ubuntu 24.04 and AlmaLinux 9 cloud images, made with the settings of these qm commands through Proxmox\'s API. The controller was ready in about two minutes.'
     },
     azure: {
       label: 'Microsoft Azure', hint: 'A new VM, with the file pasted into Custom data.', firstBoot: true,
-      checked: 'this file ran as user data at a replayed first boot of Ubuntu 24.04 in the lab. It has not run on Azure yet.'
+      checked: 'this file ran as Custom data at the first boot of new RHEL 9.9 VMs on Azure. The controller was ready in about two and a half minutes.'
     },
     seed: {
       label: 'Another hypervisor', hint: 'A new VM from a cloud image, with the file on a small seed ISO.',
-      firstBoot: true, checked: 'this file ran from a seed folder at replayed first boots of Ubuntu 24.04 and RHEL 9.8 in the lab. A new VM booted from this ISO has not run yet.'
+      firstBoot: true, checked: 'a new Ubuntu 24.04 VM booted from an ISO made with these commands was ready in a minute. RHEL 9.8 ran the file from a seed folder at a replayed first boot.'
     },
     existing: {
       label: 'A VM that already exists', hint: 'Any hypervisor or cloud. You paste the commands over SSH.',
@@ -375,7 +380,7 @@ runcmd:
       list: [],
       commands: [{ label: '', code: 'cd ~/ansible-semaphore-guide\nbash controller/onboard-target.sh ADMIN@MACHINE_ADDRESS\nsudo python3.12 controller/lab-sudo.py' }],
       expect: 'Prepared and in the inventory: ADMIN@MACHINE_ADDRESS, and a Ping task that ends with success.',
-      note: '',
+      note: 'If the machine accepts only your workstation\'s key, log in to the controller with ssh -A for the first command.',
       links: [{ text: 'Stage 2: machines that exist', href: doc(a, 'stage-2-existing-machines.md', 'do-onboard-it-in-one-command-from-the-controller') },
         { text: 'Stage 4: the sudo password and the first job', href: doc(a, 'stage-4-add-target-first-job.md', 'do-give-semaphore-the-sudo-password') }]
     });

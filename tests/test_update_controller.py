@@ -33,13 +33,16 @@ seed = load("seed-semaphore")
 updater = load("update-controller")
 LabFolder = updater.LabFolder
 LAB = "/opt/ansible-lab"
+# What no release before 1.17.0 seeded, so the projects of earlier releases below lack it.
+ADDED_TEMPLATES = ["Set the sudo password"]
+EARLIER_LESSONS = [lesson for lesson in seed.LESSONS if lesson[0] not in ADDED_TEMPLATES]
 # The Operations tab and its templates came after 1.9.0; NEW_TEMPLATES is what 1.6.x and earlier lack.
 PREVIOUS_TAB = seed.assignments(seed.PREVIOUS_VIEWS)
 OPERATIONS_TEMPLATES = dict(seed.PREVIOUS_VIEWS)["Operations"]
-LESSON_TEMPLATES = [lesson[0] for lesson in seed.LESSONS
+LESSON_TEMPLATES = [lesson[0] for lesson in EARLIER_LESSONS
                     if "STIG" not in lesson[0] and lesson[0] not in OPERATIONS_TEMPLATES]
 STIG_TEMPLATES = [lesson[0] for lesson in seed.LESSONS if "STIG" in lesson[0]]
-NEW_TEMPLATES = STIG_TEMPLATES + OPERATIONS_TEMPLATES
+NEW_TEMPLATES = STIG_TEMPLATES + OPERATIONS_TEMPLATES + ADDED_TEMPLATES
 # What installers before template tabs seeded: eleven templates, two variable groups, no tabs.
 OLD_TEMPLATES = LESSON_TEMPLATES + seed.REPLACED_TEMPLATES[:3]
 # What 1.5.0 to 1.6.x seeded, twelve templates on the tabs for lessons, patching and STIG, under
@@ -264,12 +267,24 @@ def tabbed_project(git_url=LAB):
 def release_1_9_project():
     """A project as 1.7.0 to 1.9.0 seeded it: every template but Operations, each on its tab."""
     views = [title for title, _names in seed.PREVIOUS_VIEWS if title != "Operations"]
-    fake = FakeSemaphore(templates=[name for name in seed.VIEW_OF if name not in OPERATIONS_TEMPLATES],
+    fake = FakeSemaphore(templates=[lesson[0] for lesson in EARLIER_LESSONS if lesson[0] not in OPERATIONS_TEMPLATES],
                          environments=tuple(seed.VARIABLE_GROUPS),
                          views=tuple((title, index) for index, title in enumerate(views, start=1)))
     ids = {view["title"]: view["id"] for view in fake.views}
     for template in fake.templates.values():
         template["view_id"] = ids[PREVIOUS_TAB[template["name"]]]
+    return fake
+
+
+def release_1_16_project():
+    """A project as 1.16.0 seeded it: today's names, tabs and paths, and no Limit in most Run dialogs."""
+    fake = FakeSemaphore(templates=(), environments=tuple(seed.VARIABLE_GROUPS),
+                         views=tuple((title, index) for index, (title, _names) in enumerate(seed.VIEWS, start=1)))
+    ids = {"repository": 3, "inventory": 4, "environments": {e["name"]: e["id"] for e in fake.environments},
+           "views": {v["title"]: v["id"] for v in fake.views}}
+    for lesson in EARLIER_LESSONS:
+        fake.call("POST", "/project/1/templates", seed.template_payload(1, ids, (*lesson[:5], seed.FORMER_OPTIONS.get(lesson[0], lesson[5]))))
+    fake.calls.clear()
     return fake
 
 
@@ -297,9 +312,11 @@ class SemaphoreUpdateTests(unittest.TestCase):
         return [body["vaults"] for method, path, body in fake.calls if method == "POST" and path.endswith("/templates")]
 
     def test_every_seeded_template_has_exactly_one_tab(self):
-        names = [name for _title, members in seed.VIEWS for name in members]
-        self.assertEqual(sorted(names), sorted(lesson[0] for lesson in seed.LESSONS))
-        self.assertEqual(len(names), len(set(names)))
+        # In the earlier layout as well: a controller that keeps it gets its new templates on those tabs.
+        for layout in (seed.VIEWS, seed.PREVIOUS_VIEWS):
+            names = [name for _title, members in layout for name in members]
+            self.assertEqual(sorted(names), sorted(lesson[0] for lesson in seed.LESSONS))
+            self.assertEqual(len(names), len(set(names)))
 
     def test_a_fresh_seed_puts_each_template_on_its_tab(self):
         views = {title: index for index, (title, _members) in enumerate(seed.VIEWS, start=50)}
@@ -311,7 +328,8 @@ class SemaphoreUpdateTests(unittest.TestCase):
     def test_an_old_project_gains_only_what_it_lacks_and_keeps_settings(self):
         fake = FakeSemaphore()
         plan, backup = self.update(fake)
-        self.assertEqual(plan["environments"], ["DISA SCAP file · RHEL 9", "DISA SCAP file · Ubuntu 24.04"])
+        self.assertEqual(plan["environments"], ["DISA SCAP file · RHEL 9", "DISA SCAP file · Oracle Linux 9",
+                                                 "DISA SCAP file · Ubuntu 24.04"])
         self.assertEqual(plan["views"], [title for title, _members in seed.VIEWS])
         self.assertEqual(plan["templates"], NEW_TEMPLATES)
         self.assertEqual(sorted(t["name"] for t in plan["tabs"]), sorted(LESSON_TEMPLATES))
@@ -576,19 +594,19 @@ class SemaphoreUpdateTests(unittest.TestCase):
         self.assertTrue(all(t["vaults"] == [] for t in new))
         self.assertTrue(any("different vault passwords" in note for note in self.said))
 
-    def test_a_release_1_9_project_gains_only_the_operations_tab_and_its_templates(self):
+    def test_a_release_1_9_project_gains_only_the_operations_tab_and_the_templates_it_lacks(self):
         fake = release_1_9_project()
         before = json.loads(json.dumps(fake.templates))
         for template in list(fake.templates.values()):
             fake.store(template["id"], dict(template, vaults=[{"vault_key_id": 77, "type": "password"}]))
         plan, backup = self.update(fake)
         self.assertEqual((plan["environments"], plan["views"], plan["templates"], plan["tabs"]),
-                         ([], ["Operations"], OPERATIONS_TEMPLATES, []))
+                         ([], ["Operations"], OPERATIONS_TEMPLATES + ADDED_TEMPLATES, []))
         self.assertEqual(seed.replaced_names(plan), [])
         self.assertIsNone(backup)
-        # Nothing existing is changed: the update only adds the tab and the two templates.
+        # Nothing existing is changed: the update only adds the tab and the three templates.
         self.assertEqual([(method, path.rsplit("/", 1)[1]) for method, path, _body in fake.writes()],
-                         [("POST", "views"), ("POST", "templates"), ("POST", "templates")])
+                         [("POST", "views")] + [("POST", "templates")] * 3)
         for number, template in before.items():
             self.assertEqual(fake.templates[int(number)]["name"], template["name"])
             self.assertEqual(fake.templates[int(number)]["view_id"], template["view_id"])
@@ -598,21 +616,92 @@ class SemaphoreUpdateTests(unittest.TestCase):
         operations = view_id(fake, "Operations")
         self.assertEqual(max(v["position"] for v in fake.views), next(v["position"] for v in fake.views
                                                                       if v["id"] == operations))
-        added = {t["name"]: t for t in fake.templates.values() if t["name"] in OPERATIONS_TEMPLATES}
-        self.assertEqual(sorted(added), sorted(OPERATIONS_TEMPLATES))
+        added = {t["name"]: t for t in fake.templates.values() if t["name"] in OPERATIONS_TEMPLATES + ADDED_TEMPLATES}
+        self.assertEqual(sorted(added), sorted(OPERATIONS_TEMPLATES + ADDED_TEMPLATES))
         practice = next(e["id"] for e in fake.environments if e["name"] == "Defaults")
         for name, template in added.items():
             with self.subTest(template=name):
-                self.assertEqual(template["view_id"], operations)
+                self.assertEqual(template["view_id"], operations if name in OPERATIONS_TEMPLATES else view_id(fake, "Baseline"))
                 self.assertEqual(template["environment_ids"], [practice])
                 self.assertEqual([(v["type"], v["vault_key_id"]) for v in template["vaults"]], [("password", 77)])
         self.assertEqual(added["Health report"]["survey_vars"], [])
         self.assertEqual(added["Reboot one target"]["survey_vars"], seed.REBOOT_PROMPT)
         self.assertEqual(added["Reboot one target"]["task_params"], {"limit": [], "allow_override_limit": True})
+        self.assertEqual(added["Set the sudo password"]["survey_vars"], seed.SUDO_PASSWORD_PROMPT)
+        self.assertEqual(added["Set the sudo password"]["task_params"], {"limit": ["lab"], "allow_override_limit": True})
         fake.calls.clear()
         again, _backup = self.update(fake)
         self.assertEqual((again["views"], again["templates"], again["tabs"]), ([], [], []))
         self.assertEqual(fake.writes(), [])
+
+    def test_templates_you_did_not_change_get_the_limit_of_today(self):
+        fake = release_1_16_project()
+        # An option that is off, a description of yours and the earlier path are no change of the options.
+        fake.named("Baseline apply")["task_params"].update(allow_override_limit=False, tags=[])
+        fake.named("Patch preview")["description"] = "Every first Tuesday"
+        fake.named("Users")["playbook"] = "playbooks/users.yml"
+        before = json.loads(json.dumps(fake.templates))
+        plan, backup = self.update(fake)
+        self.assertEqual([item["name"] for item in plan["limits"]], sorted(seed.FORMER_OPTIONS))
+        said = seed.limit_changes(plan)
+        self.assertEqual(said[:2], ["AlmaLinux 9 · STIG audit: starts with enterprise_linux and takes fewer, such as one machine's name",
+                                    "Baseline apply: starts with lab and takes fewer, such as one machine's name"])
+        self.assertIn("Ubuntu 24.04 · STIG audit, DISA SCAP file: starts with ubuntu and takes fewer, such as one machine's name", said)
+        self.assertIn("Health report: starts with lab and takes fewer, such as one machine's name", said)
+        self.assertEqual(seed.limit_changes(plan)[-1], "Webserver: asks for one machine and no longer runs on all of them")
+        for number, was in before.items():
+            template = fake.templates[int(number)]
+            with self.subTest(template=template["name"]):
+                self.assertEqual(template["task_params"], seed.LESSON_OF[template["name"]][5])
+                self.assertEqual(template["description"], "Every first Tuesday" if template["name"] == "Patch preview"
+                                 else seed.seeded_description(template["task_params"]))
+                self.assertEqual({key: value for key, value in template.items() if key not in ("task_params", "description")},
+                                 {key: value for key, value in was.items() if key not in ("task_params", "description")})
+        # Only those were saved, after a root-only copy of every template as it was, and the new job was added.
+        self.assertEqual([method for method, _path, _body in fake.writes()], ["POST"] + ["PUT"] * len(seed.FORMER_OPTIONS))
+        self.assertEqual((plan["templates"], fake.named(*ADDED_TEMPLATES)["view_id"]), (ADDED_TEMPLATES, view_id(fake, "Baseline")))
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        self.assertEqual({t["name"]: t["task_params"] for t in json.loads(backup.read_text())},
+                         {t["name"]: t["task_params"] for t in before.values()})
+        fake.calls.clear()
+        plan, backup = self.update(fake)
+        self.assertEqual((plan["limits"], backup, fake.writes()), ([], None, []))
+
+    def test_a_template_you_changed_keeps_its_options(self):
+        changes = {
+            "Baseline preview": {"task_params": {"limit": ["ubuntu"]}},
+            "Baseline apply": {"task_params": {"limit": ["lab"], "tags": ["always"]}},
+            "Patch preview": {"arguments": json.dumps(["--check"])},
+            "Patch, no reboot": {"playbook": "playbooks/site/patch.yml"},
+            "Patch, allow required reboot": {"task_params": {"limit": ["lab"], "allow_override_inventory": True}},
+            "Users": {"task_params": None},
+            # One machine that stays off, left out by hand.
+            "Health report": {"task_params": {"limit": ["lab", "!lab-alma"]}},
+        }
+        fake = release_1_16_project()
+        for name, fields in changes.items():
+            fake.named(name).update(fields)
+        for name in seed.FORMER_OPTIONS:
+            if name.endswith(("STIG audit", "DISA SCAP file")):
+                fake.named(name)["task_params"] = seed.LESSON_OF[name][5]
+        # Two of one name: which of them was seeded cannot be told.
+        fake.add_template(**{key: value for key, value in fake.named("Webserver").items() if key != "id"})
+        before = json.loads(json.dumps(fake.templates))
+        plan, backup = self.update(fake)
+        self.assertEqual((plan["limits"], plan["duplicates"], backup), ([], ["Webserver"], None))
+        self.assertEqual([path for method, path, _body in fake.writes() if method != "POST"], [])
+        self.assertEqual({number: fake.templates[int(number)] for number in before}, before)
+
+    def test_options_changed_after_the_plan_are_kept(self):
+        fake = release_1_16_project()
+        found = seed.resolve(fake, "Ansible Automation", LAB)
+        plan = seed.plan_for(found)
+        fake.named("Webserver")["task_params"] = {"limit": ["web"]}
+        said = []
+        seed.apply_update(fake, found, plan, self.backups, say=said.append)
+        self.assertEqual(fake.named("Webserver")["task_params"], {"limit": ["web"]})
+        self.assertIn("Kept the Ansible options you gave 'Webserver' meanwhile", said)
+        self.assertEqual(fake.named("Users")["task_params"], {"limit": [], "allow_override_limit": True})
 
     def test_vault_passwords_are_read_before_any_change(self):
         fake = tabbed_project()
@@ -671,7 +760,7 @@ def release_1_11_project():
     fake.environments[0].update(json="{}", env="{}", secrets=[{"id": 9, "name": "API_TOKEN", "type": "var"}])
     fake.users[0]["name"] = "Lab Administrator"
     ids = {view["title"]: view["id"] for view in fake.views}
-    for lesson in seed.LESSONS:
+    for lesson in EARLIER_LESSONS:
         tab = seed.FORMER_TAB_OF.get(lesson[0], PREVIOUS_TAB[lesson[0]])
         fake.add_template(name=lesson[0], playbook=earlier_path.get(lesson[1], lesson[1]), repository_id=3, inventory_id=4,
                           view_id=ids[former.get(tab, tab)], environment_ids=[fake.environments[0]["id"]])
@@ -718,7 +807,7 @@ class FeatureNamesTests(unittest.TestCase):
         plan = seed.plan_for(self.found(fake))
         self.assertEqual([(r["what"], r["from"], r["to"]) for r in plan["renames"]], self.RENAMES)
         self.assertEqual((plan["taken"], plan["ambiguous"], plan["environments"], plan["templates"], plan["tabs"]),
-                         ([], [], [], [], []))
+                         ([], [], [], ADDED_TEMPLATES, []))
         self.assertEqual(plan["views"], ["Examples"])
         self.assertEqual([(m["name"], m["to"]) for m in plan["moves"]], [("Users", "Examples"), ("Webserver", "Examples")])
         # Every seeded template that named a moved playbook; the per-system STIG playbooks did not move.
@@ -731,7 +820,7 @@ class FeatureNamesTests(unittest.TestCase):
                                                   "moved_to": "playbooks/patching/patch.yml"}])
         # Every tab but Semaphore's own moves one place up, the last one first.
         self.assertEqual([(item["title"], item["from"], item["to"]) for item in plan["positions"]],
-                         [("Operations", 6, 7), ("STIG · Ubuntu 24.04", 5, 6), ("STIG · Rocky Linux 9", 4, 5),
+                         [("Operations", 7, 8), ("STIG · Ubuntu 24.04", 6, 7), ("STIG · Oracle Linux 9", 5, 6), ("STIG · Rocky Linux 9", 4, 5),
                           ("STIG · AlmaLinux 9", 3, 4), ("STIG · RHEL 9", 2, 3), ("Patching", 1, 2), ("Baseline", 0, 1)])
         self.assertEqual(fake.writes(), [])
 
@@ -765,6 +854,8 @@ class FeatureNamesTests(unittest.TestCase):
             lesson = next(lesson for lesson in seed.LESSONS if lesson[0] == template["name"])
             with self.subTest(template=template["name"]):
                 self.assertEqual((template["playbook"], titles[template["view_id"]]), (lesson[1], PREVIOUS_TAB[lesson[0]]))
+                if template["name"] in ADDED_TEMPLATES:
+                    continue
                 # Nothing else of a template changes.
                 # (A saved template comes back with its list of vaults, here empty.)
                 changed = ("playbook", "view_id", "vaults")
@@ -779,7 +870,7 @@ class FeatureNamesTests(unittest.TestCase):
         saved = json.loads(record.read_text())
         self.assertEqual([item["object"].get("name") or item["object"].get("title") for item in saved["renamed"]],
                          [old for _what, old, _new in self.RENAMES])
-        self.assertEqual(len(saved["templates"]), len(seed.LESSONS))
+        self.assertEqual(len(saved["templates"]), len(before))
         # A second update finds nothing to do and writes nothing.
         writes = len(fake.writes())
         again = self.update(fake)
@@ -936,7 +1027,7 @@ class FeatureNamesTests(unittest.TestCase):
         plan = seed.plan_for(found)
         self.assertEqual(plan["ambiguous"], ["tab 'Lessons'", "variable group 'Practice defaults'"])
         self.assertEqual({r["what"] for r in plan["renames"]} & {"tab", "variable group"}, set())
-        with self.assertRaisesRegex(SystemExit, "Several objects share a name the update needs.*Nothing was changed"):
+        with self.assertRaisesRegex(SystemExit, "The update needs one of each, and there are several.*Nothing was changed"):
             seed.apply_update(fake, found, plan, self.backups)
         self.assertEqual(fake.writes(), [])
 
@@ -980,7 +1071,7 @@ class FeatureNamesTests(unittest.TestCase):
 
     def test_a_fresh_seed_has_nothing_of_the_earlier_names_to_do(self):
         self.assertEqual(sorted(seed.MOVED_PLAYBOOKS.values()),
-                         sorted({lesson[1] for lesson in seed.LESSONS if "/stig/" not in lesson[1]}
+                         sorted({lesson[1] for lesson in EARLIER_LESSONS if "/stig/" not in lesson[1]}
                                 | {"playbooks/stig/audit.yml", "playbooks/stig/apply.yml"}))
         for names in seed.FORMER_NAMES.values():
             for name in names:
@@ -993,6 +1084,20 @@ class FeatureNamesTests(unittest.TestCase):
         lab_sudo = (ROOT / "controller" / "lab-sudo.py").read_text()
         for name in names:
             self.assertIn(f'Path("/etc/semaphore/{name}")', lab_sudo)
+
+    def test_the_restore_of_chapter_10_brings_the_marker_file_back(self):
+        # Without it the guide's tools refuse the restored controller.
+        page = (ROOT / "docs" / "10-recovery.md").read_text().split("\n### Restore the configuration files\n")[1]
+        loop = re.search(r"^for f in \.guide.*?^done\n", page, re.MULTILINE | re.DOTALL)[0]
+        for marker in updater.MARKERS:
+            with self.subTest(marker=marker.name), tempfile.TemporaryDirectory() as directory:
+                capture, etc = Path(directory, "capture", "semaphore"), Path(directory, "etc")
+                capture.mkdir(parents=True)
+                etc.mkdir()
+                (capture / marker.name).touch()
+                block = loop.replace("sudo install -o root -g root", "install").replace("/etc/semaphore", str(etc))
+                subprocess.run(["bash", "-euc", f"c={capture.parent}\n{block}"], check=True)
+                self.assertEqual([(path.name, stat.S_IMODE(path.stat().st_mode)) for path in etc.iterdir()], [(marker.name, 0o600)])
 
     def test_the_marker_file_of_an_earlier_release_is_found_and_renamed(self):
         folder = Path(self.directory.name)
@@ -1574,6 +1679,22 @@ class LabFolderTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(written.parent.stat().st_mode), 0o2750)
         self.assertEqual([p.name for p in written.parent.iterdir()], ["new.yml"])
 
+    def test_a_folder_is_closed_when_the_services_group_may_not_list_it(self):
+        folder = self.lab_root / "playbooks" / "stig"
+        others = updater.LabFolder(self.lab_root, os.getuid(), os.getgid() + 1)  # the folder is in another group
+        self.addCleanup(others.close)
+        for mode, state, state_of_others in ((0o2750, "folder", "closed"), (0o700, "closed", "closed"),
+                                             (0o740, "closed", "closed"), (0o755, "folder", "folder")):
+            folder.chmod(mode)
+            with self.subTest(mode=oct(mode)):
+                self.assertEqual((self.lab.folder_state("playbooks/stig"), others.folder_state("playbooks/stig")),
+                                 (state, state_of_others))
+
+    def test_a_folder_that_cannot_be_made_is_named_with_its_cause(self):
+        with mock.patch.object(updater.os, "mkdir", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            with self.assertRaisesRegex(updater.Unsafe, "^playbooks/new cannot be opened or made: No space left on device$"):
+                self.lab.open_folder("playbooks/new")
+
     def test_a_swapped_root_path_does_not_redirect_writes(self):
         moved, decoy = self.lab_root.with_name("moved-lab"), self.outside / "lab"
         (decoy / "playbooks").mkdir(parents=True)
@@ -1712,7 +1833,7 @@ class UpdaterMainTests(unittest.TestCase):
                       "  To rename, from an earlier release's name to the feature's own: 8\n"
                       "    project 'Ansible Practice' -> 'Ansible Automation'\n", plan)
         for line in ("    key 'Lab sudo' -> 'Target sudo password'", "    administrator 'Lab Administrator' -> 'Ansible Admin'",
-                     "  Tabs to renumber, so that Semaphore's own All tab stays first: 7", "    Baseline: place 0 -> 1",
+                     "  Tabs to renumber, so that Semaphore's own All tab stays first: 8", "    Baseline: place 0 -> 1",
                      "  Template tabs to add: 1\n    Examples", "  Templates to move to their feature's tab: 2\n    Users -> Examples",
                      "  Templates to point at their playbook's new path, after the files are updated: 10",
                      "    Patch preview: playbooks/patch.yml -> playbooks/patching/patch.yml",
@@ -1743,11 +1864,12 @@ class UpdaterMainTests(unittest.TestCase):
         writes = len(self.fake.writes())
         self.assertEqual(self.run_main("--apply"), 0, self.output.getvalue())
         self.assertIn("Semaphore project 'Ansible Automation' (ID 1)\n", self.output.getvalue())
-        for nothing in ("To rename, from an earlier release's name to the feature's own: 0",
-                        "Tabs to renumber, so that Semaphore's own All tab stays first: 0",
-                        "Templates to move to their feature's tab: 0",
-                        "Templates to point at their playbook's new path, after the files are updated: 0"):
-            self.assertIn(nothing, self.output.getvalue())
+        for nothing in ("To rename, from an earlier release's name to the feature's own",
+                        "Tabs to renumber, so that Semaphore's own All tab stays first",
+                        "Templates to move to their feature's tab",
+                        "Templates to point at their playbook's new path, after the files are updated"):
+            self.assertIn(nothing, plan)
+            self.assertNotIn(nothing, self.output.getvalue())
         self.assertEqual(len(self.fake.writes()), writes)
 
     def test_a_name_of_today_that_something_of_yours_has_is_a_problem_in_the_plan(self):
@@ -1780,12 +1902,64 @@ class UpdaterMainTests(unittest.TestCase):
         self.assertIn("The readiness check passed.", out)
         self.assertEqual(self.run_main(), 0, self.output.getvalue())
         out = self.output.getvalue()
-        for line in ("Files to add: 0", "Files to update (only the guide changed them): 0", "Template tabs to add: 0",
-                     "Templates to add: 0", "Replaced templates that schedules or integrations run, kept until you "
-                     "move those: 1", "Plan only. There is nothing to change."):
+        for line in ("Replaced templates that schedules or integrations run, kept until you move those: 1",
+                     "Plan only. There is nothing to change."):
             self.assertIn(line, out)
+        self.assertNotIn(" to add", out)
         # With the option, the replaced template that a schedule still runs is kept, so that is no change either.
         self.assertEqual(self.run_main("--remove-replaced"), 0, self.output.getvalue())
+        self.assertIn("Plan only. There is nothing to change.", self.output.getvalue())
+
+    def test_the_folder_for_pythons_bytecode_is_made_beforehand_and_opened_again(self):
+        folder = self.lab_root / updater.BYTECODE_FOLDER
+        made = f"  Folder that Python fills at the first run, to create so that the service can open it: {updater.BYTECODE_FOLDER}/\n"
+        closed = f"  Folder that the service cannot open, which ends every job, to repair: {updater.BYTECODE_FOLDER}/\n"
+        self.assertEqual(self.run_main(), 0, self.output.getvalue())
+        self.assertIn(made, self.output.getvalue())
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.run_main("--apply"), 0, self.output.getvalue())
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o2750)
+        # What an administrator's first run left on a controller of an earlier release. Nothing else is to change.
+        folder.chmod(0o700)
+        self.assertEqual(self.run_main(), 0, self.output.getvalue())
+        self.assertIn(closed, self.output.getvalue())
+        self.assertIn("Plan only. Run again with --apply to make these changes.", self.output.getvalue())
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        self.assertEqual(self.run_main("--apply"), 0, self.output.getvalue())
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o2750)
+        # A folder that is open keeps the mode it has, and there is nothing left to do.
+        folder.chmod(0o755)
+        self.assertEqual(self.run_main("--apply"), 0, self.output.getvalue())
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o755)
+        self.assertEqual(self.run_main(), 0, self.output.getvalue())
+        self.assertIn("Plan only. There is nothing to change.", self.output.getvalue())
+        folder.rmdir()
+        folder.write_text("")
+        self.assertEqual(self.run_main(), 1)
+        self.assertIn(f"  Problem: {updater.BYTECODE_FOLDER} is a link or a file where a folder belongs\n", self.output.getvalue())
+
+    def test_the_plan_lists_the_templates_whose_run_dialog_gets_a_limit(self):
+        self.fake = release_1_16_project()
+        self.fake.repositories[0]["git_url"] = str(self.lab_root)
+        self.assertEqual(self.run_main("--apply"), 0, self.output.getvalue())
+        # Nothing else is left to do now, so this alone has to count as a change.
+        self.fake.named("Users")["task_params"] = {"limit": ["lab"]}
+        self.assertEqual(self.run_main(), 0, self.output.getvalue())
+        self.assertIn("  Templates whose Run dialog gets a Limit (you have not changed their Ansible options): 1\n"
+                      "    Users: asks for one machine and no longer runs on all of them\n", self.output.getvalue())
+        self.assertIn("Plan only. Run again with --apply to make these changes.", self.output.getvalue())
+
+    def test_a_gitignore_of_yours_does_not_keep_a_new_guide_file_out_of_the_commit(self):
+        # The guide's own .gitignore, taken into the lab folder, hides every name with password in it.
+        (self.lab_root / ".gitignore").write_text("*password*\n")
+        git(self.lab_root, "add", ".gitignore")
+        git(self.lab_root, "commit", "-q", "-m", "Ignore what could hold a secret")
+        added = "playbooks/operations/password.yml"
+        (self.guide / added).parent.mkdir(parents=True)
+        (self.guide / added).write_text("password job\n")
+        self.assertEqual(self.run_main("--apply"), 0, self.output.getvalue())
+        self.assertIn(added, git_output(self.lab_root, "ls-files").splitlines())
+        self.assertEqual(self.run_main(), 0, self.output.getvalue())
         self.assertIn("Plan only. There is nothing to change.", self.output.getvalue())
 
     def test_a_plan_with_problems_says_so_and_exits_with_1(self):
@@ -1803,6 +1977,15 @@ class UpdaterMainTests(unittest.TestCase):
         self.assertIn("No record of the guide's earlier files was found, so every existing guide file counts as "
                       "changed by both.", out)
         self.assertIn("Files that both you and this release changed or claim: 3", out)
+
+    def test_a_stopped_semaphore_is_named_with_the_command_that_starts_it(self):
+        def stopped(command):
+            return subprocess.CompletedProcess(command, 3 if command[0] == "systemctl" else 0, "", "")
+
+        with mock.patch.object(self, "run_check", stopped):
+            with self.assertRaisesRegex(SystemExit, "nothing was changed. Start it first: sudo systemctl start semaphore$"):
+                self.run_main("--apply")
+        self.assertEqual(self.fake.writes(), [])
 
     def test_a_missing_lab_folder_is_named(self):
         with self.assertRaisesRegex(SystemExit, r"No lab folder at .*/no-such-lab; pass the --lab-dir the "
@@ -1831,7 +2014,7 @@ class UpdaterMainTests(unittest.TestCase):
         self.assertTrue(all(name in names for name in old_stig), names)
         self.assertEqual(self.run_main("--apply"), 0, self.output.getvalue())
         self.assertEqual(git_output(self.lab_root, "status", "--porcelain", "--untracked-files=all"), "")
-        self.assertIn("Templates to add: 0", self.output.getvalue())
+        self.assertNotIn("Templates to add", self.output.getvalue())
 
     def test_a_token_whose_user_may_not_change_the_project_stops_before_any_change(self):
         self.fake.user.update(username="ci-runner", admin=False)
@@ -1922,7 +2105,7 @@ class SeedMainTests(unittest.TestCase):
         done = json.loads(self.output.getvalue())
         self.assertEqual(done["project"]["name"], "Ansible Automation")
         now = {t["name"]: t["playbook"] for t in self.fake.templates.values()}
-        self.assertEqual({name: path for name, path in now.items() if path != earlier_paths[name]},
+        self.assertEqual({name: path for name, path in now.items() if path != earlier_paths.get(name, path)},
                          {"Ping": "playbooks/baseline/ping.yml"})
         self.assertEqual(len([note for note in done["notes"] if "the lab folder has no" in note]), 9)
         self.assertEqual((earlier.exists(), self.marker.exists()), (True, False))
@@ -2043,6 +2226,38 @@ class UpdateScriptTests(unittest.TestCase):
         for option in options:
             with self.subTest(option=option):
                 self.assertIn(option, usage)
+
+
+@unittest.skipIf(os.geteuid() == 0, "the updater refuses a lab folder that root owns")
+class UpdaterMessageTests(unittest.TestCase):
+    """What main() says, on the lab folder and the stand-in of UpdaterMainTests."""
+
+    def setUp(self):
+        self.main = UpdaterMainTests()
+        self.main.setUp()
+        self.addCleanup(self.main.doCleanups)
+
+    def test_a_lab_folder_whose_owner_has_no_account_any_more_comes_with_the_repair(self):
+        lab = self.main.lab_root
+        with mock.patch.object(updater.pwd, "getpwuid", side_effect=KeyError("getpwuid(): uid not found: 54321")), \
+                self.assertRaisesRegex(SystemExit, f"^The account that owned {lab} no longer exists. Give the folder to an "
+                                                   f"administrator, then run this again: sudo chown -Rh ADMIN {lab}$"):
+            self.main.run_main("--apply")
+        self.assertEqual(self.main.fake.writes(), [])
+
+    def test_empty_lists_are_left_out_and_the_notes_come_once_more_at_the_end(self):
+        fake = self.main.fake
+        fake.inventories[0]["become_key_id"] = 5
+        fake.inventories.append({"id": 40, "name": "Prod", "type": "file", "repository_id": 3, "inventory": seed.PROD_INVENTORY})
+        self.assertEqual(self.main.run_main("--apply"), 0, self.main.output.getvalue())
+        out = self.main.output.getvalue()
+        note = "Note: The inventory 'Prod' has no Sudo Credentials, so on Prod only Ping and Health report will work. "
+        self.assertEqual(out.count(note), 2, out)
+        self.assertIn("\nUpdated to v9.9.9. The readiness check passed.\n" + note, out)
+        self.assertEqual(self.main.run_main(), 0)
+        plan = self.main.output.getvalue()
+        self.assertEqual(plan.count(note), 1, plan)
+        self.assertNotRegex(out + plan, r"(?m): 0$")
 
 
 if __name__ == "__main__":

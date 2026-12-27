@@ -23,7 +23,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 # Each accepted Enterprise Linux distribution and the data stream its own
 # scap-security-guide package ships. Update both playbooks and this table together.
-VENDOR_DATA_STREAMS = {"RedHat": "rhel9", "AlmaLinux": "almalinux9", "Rocky": "rl9"}
+VENDOR_DATA_STREAMS = {"RedHat": "rhel9", "AlmaLinux": "almalinux9", "Rocky": "rl9", "OracleLinux": "ol9"}
 STIG_PLAYBOOKS = ("playbooks/stig/audit.yml", "playbooks/stig/apply.yml")
 # Every playbook with plays of its own is one folder below playbooks/, the folder of its
 # feature; tasks/ and vars/ hold what they share. The files directly in playbooks/ and
@@ -144,26 +144,39 @@ class SummaryReportTests(unittest.TestCase):
     """The summarizer exits 2 after printing its JSON when error/unknown outcomes exist."""
 
     def report(self, summary):
-        task = named(tasks("playbooks/tasks/stig_scan.yml"), "Report the scan outcome counts")
-        older = native(task["vars"]["stig_summary_older"], stig_summary=summary)
-        return native(task["ansible.builtin.debug"]["msg"], stig_summary=summary, stig_summary_older=older)
+        task = scan_task("Report the scan outcome counts")
+        older = render(task["vars"]["stig_summary_older"], stig_summary=summary)
+        return render(task["ansible.builtin.debug"]["msg"], stig_summary=summary, stig_report=kept(summary),
+                      stig_summary_older=older, inventory_hostname="lab-rhel", stig_phase="audit",
+                      stig_outcomes=kept(summary).get("outcome_instances", {}),
+                      stig_changed=render(task["vars"]["stig_changed"], stig_since=kept(summary).get("since", {})))
 
     def warns(self, summary):
-        task = named(tasks("playbooks/tasks/stig_scan.yml"), "Warn about scanner errors or unknown outcomes")
-        # Ansible evaluates a list of conditions in order and stops at the first false one.
-        return all(native("{{ " + condition + " }}", stig_summary=summary) for condition in task["when"])
+        task = scan_task("Warn about scanner errors or unknown outcomes")
+        return render("{{ " + task["when"] + " }}", stig_report=kept(summary))
 
     def summary(self, rc, flagged):
-        stdout = json.dumps({"outcome_instances": {"pass": 1}, "has_scanner_errors_or_unknowns": flagged})
+        stdout = json.dumps({"outcome_instances": {"pass": 172, "fail": 260, "notapplicable": 35, "notchecked": 10},
+                             "selected_result_instances": 477, "has_scanner_errors_or_unknowns": flagged,
+                             "next_steps": ["1 x the content has a fix, which STIG apply runs"]})
         return {"rc": rc, "stdout": stdout, "stderr": "", "msg": ""}
 
     def test_counts_are_reported_with_and_without_error_outcomes(self):
         for rc, flagged in ((0, False), (2, True)):
             with self.subTest(rc=rc):
-                result = self.report(self.summary(rc, flagged))
-                self.assertIsInstance(result, dict)
-                self.assertIs(result["has_scanner_errors_or_unknowns"], flagged)
+                self.assertEqual(self.report(self.summary(rc, flagged)),
+                                 "lab-rhel: 260 of 477 rules fail, 172 pass, 35 do not apply, 10 are not checked. Everything the summary "
+                                 "counts is in audit-summary.json, beside the report.")
                 self.assertIs(self.warns(self.summary(rc, flagged)), flagged)
+
+    def test_the_counts_say_what_changed_since_the_last_scan(self):
+        summary = self.summary(0, False)
+        since = {"scan": "20261226T100000Z", "opened": ["RHEL-09-1", "RHEL-09-2"], "closed": ["a"]}
+        summary["stdout"] = json.dumps(dict(json.loads(summary["stdout"]), since=since))
+        self.assertIn("10 are not checked. Since the scan of 20261226T100000Z 2 opened: RHEL-09-1, RHEL-09-2 and 1 closed. Everything",
+                      self.report(summary))
+        summary["stdout"] = json.dumps(dict(json.loads(summary["stdout"]), since=dict(since, opened=[])))
+        self.assertIn("Since the scan of 20261226T100000Z none opened and 1 closed.", self.report(summary))
 
     def test_a_summarizer_that_printed_nothing_is_reported_as_unavailable(self):
         missing_script = {"rc": 2, "stdout": "", "stderr": "can't open file", "msg": "non-zero return code"}
@@ -194,7 +207,7 @@ class MissingResultsTests(unittest.TestCase):
     def message(self, usg_result):
         task = named(tasks("playbooks/tasks/stig_scan.yml"), "Stop when no results were produced")
         environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
-        variables = {"inventory_hostname": "lab-ubuntu", "stig_usg_profile": "disa_stig", "stig_scan_usg": usg_result}
+        variables = {"inventory_hostname": "lab-ubuntu", "stig_usg_chosen": "disa_stig", "stig_scan_usg": usg_result}
         # Ansible templates fail_msg even when the assertion passes, so every path must render.
         variables["stig_usg_output"] = environment.from_string(task["vars"]["stig_usg_output"]).render(**variables)
         return environment.from_string(task["ansible.builtin.assert"]["fail_msg"]).render(**variables)
@@ -232,9 +245,11 @@ def render(expression, **variables):
     environment = NativeEnvironment(undefined=jinja2.StrictUndefined)
     environment.filters.update({
         "from_json": json.loads, "basename": os.path.basename, "dirname": os.path.dirname,
+        "dict2items": lambda value: [{"key": key, "value": item} for key, item in value.items()],
+        "items2dict": lambda value: {item["key"]: item["value"] for item in value},
         "regex_replace": lambda value, pattern, replacement: re.sub(pattern, replacement, value)})
     environment.tests.update({"match": lambda value, pattern: re.match(pattern, value) is not None,
-                              "abs": os.path.isabs})
+                              "abs": os.path.isabs, "exists": os.path.exists})
     return environment.from_string(expression).render(**variables)
 
 
@@ -242,8 +257,20 @@ SCAN = "playbooks/tasks/stig_scan.yml"
 STIG_PROFILE = "xccdf_org.ssgproject.content_profile_stig"
 
 
+def in_order(play):
+    """The tasks of a play as they run, with those of the file that both STIG jobs import."""
+    shared = "../tasks/stig_before_fixes.yml"
+    return [step for task in play["tasks"] for step in
+            (tasks("playbooks/tasks/stig_before_fixes.yml") if task.get("ansible.builtin.import_tasks") == shared else [task])]
+
+
 def scan_task(prefix):
     return next(task for task in walk(tasks(SCAN)) if task.get("name", "").startswith(prefix))
+
+
+def kept(summary):
+    """What the scan tasks keep of the summarizer's answer; nothing when it printed no JSON."""
+    return render(scan_task("Keep what the scan found")["ansible.builtin.set_fact"]["stig_report"], stig_summary=summary)
 
 
 class StigMessageTests(unittest.TestCase):
@@ -252,7 +279,8 @@ class StigMessageTests(unittest.TestCase):
         def strings(node, key=""):
             if isinstance(node, dict):
                 for name, value in node.items():
-                    yield from strings(value, name)
+                    # Most messages are put together from variables.
+                    yield from strings(value, "msg" if key == "vars" else name)
             elif isinstance(node, list):
                 for value in node:
                     yield from strings(value, key)
@@ -297,7 +325,8 @@ class ContentFolderTests(unittest.TestCase):
         accepted, message = self.verdict("content/rhel/9", folder, [])
         self.assertFalse(accepted)
         self.assertTrue(message.startswith("The folder content/rhel/9 holds no DISA benchmark, "
-                                           "a file whose name ends in _Benchmark.xml. Copy an XML"))
+                                           "a file whose name ends in _Benchmark.xml. DISA publishes one for RHEL 9, Oracle "
+                                           "Linux 9 and Ubuntu 24.04; audit any other system without a file. Copy an XML"))
         accepted, message = self.verdict("content/rhel/9", folder, ["U_RHEL_9_V2R9_STIG_SCAP_1-3_Benchmark.xml",
                                                                    "U_RHEL_9_V2R10_STIG_SCAP_1-3_Benchmark.xml"])
         self.assertFalse(accepted)
@@ -336,19 +365,26 @@ class ExceptionsFileTests(unittest.TestCase):
 
     def source(self, **variables):
         facts = scan_task("Note whether this scan uses a local SCAP content file or an exceptions file")
-        return render(facts["ansible.builtin.set_fact"]["stig_tailoring_source"], ansible_search_path=["/opt/ansible-lab/playbooks/tasks"],
-                      **{"stig_content_file": "", "stig_report_folder": "", "stig_tailoring_file": "", **variables})
+        seen = {"stig_content_file": "", "stig_report_folder": "rhel/9", "stig_tailoring_file": "", "inventory_hostname": "app01",
+                "ansible_search_path": ["/opt/ansible-lab/playbooks/tasks"], **variables}
+        own = render(facts["vars"]["stig_own_exceptions"], **seen)
+        return render(facts["ansible.builtin.set_fact"]["stig_tailoring_source"], stig_own_exceptions=own, **seen)
 
     def test_the_named_file_wins_and_a_system_folder_has_a_default(self):
-        self.assertEqual(self.source(stig_tailoring_file="content/site.xml", stig_report_folder="rhel/9"),
-                         "/opt/ansible-lab/content/site.xml")
+        self.assertEqual(self.source(stig_tailoring_file="content/site.xml"), "/opt/ansible-lab/content/site.xml")
         self.assertEqual(self.source(stig_tailoring_file="/srv/site.xml"), "/srv/site.xml")
-        self.assertEqual(self.source(stig_report_folder="rhel/9"),
-                         "/opt/ansible-lab/content/rhel/9/tailoring.xml")
+        self.assertEqual(self.source(), "/opt/ansible-lab/content/rhel/9/tailoring.xml")
+        # A machine's own file comes before the one of its system.
+        with tempfile.TemporaryDirectory() as lab:
+            content = Path(lab, "content/rhel/9")
+            content.mkdir(parents=True)
+            (content / "tailoring-app01.xml").touch()
+            where = {"ansible_search_path": [f"{lab}/playbooks/tasks"]}
+            self.assertEqual(self.source(**where), f"{content}/tailoring-app01.xml")
+            self.assertEqual(self.source(**where, inventory_hostname="app02"), f"{content}/tailoring.xml")
+            self.assertEqual(self.source(**where, stig_tailoring_file="content/site.xml"), f"{lab}/content/site.xml")
         # The default fits the vendor's content, so a DISA file scan needs the file named.
-        self.assertEqual(self.source(stig_report_folder="rhel/9", stig_content_file="content/rhel/9"), "")
-        # The shared playbooks run without a system folder.
-        self.assertEqual(self.source(), "")
+        self.assertEqual(self.source(stig_content_file="content/rhel/9"), "")
 
     def test_a_default_file_is_used_only_when_it_exists(self):
         look = scan_task("Look for an exceptions file on the controller")
@@ -381,8 +417,9 @@ class ExceptionsFileTests(unittest.TestCase):
 
     def test_a_file_that_extends_the_runs_profile_is_accepted(self):
         self.assertTrue(self.verdict(self.read())[0])
-        # Ubuntu's usg calls its STIG profile disa_stig, stig or stig-v1r1; all three are the same profile ID.
-        for usg_profile in ("disa_stig", "stig", "stig-v1r1"):
+        # Ubuntu's usg calls its STIG profile disa_stig, stig or stig-v1r6, the same profile ID in each release,
+        # and a run without a name takes the latest of them.
+        for usg_profile in ("disa_stig", "stig", "stig-v1r6", ""):
             with self.subTest(usg_profile=usg_profile):
                 self.assertTrue(self.verdict(self.read(), family="Debian", usg_profile=usg_profile)[0])
         # With a DISA file, the base is the profile chosen for that file.
@@ -402,8 +439,8 @@ class ExceptionsFileTests(unittest.TestCase):
     def test_on_ubuntu_a_file_is_checked_against_the_stig_profile_or_refused(self):
         # usg takes the profile from the file, so a file must never decide the baseline by itself.
         cis = "xccdf_org.ssgproject.content_profile_cis_level1_server"
-        # A file for another baseline under any of the STIG profile's names.
-        for usg_profile in ("disa_stig", "stig", "stig-v1r1"):
+        # A file for another baseline under any of the STIG profile's names, or none.
+        for usg_profile in ("disa_stig", "stig", "stig-v1r6", ""):
             with self.subTest(usg_profile=usg_profile):
                 accepted, message = self.verdict(self.read(extends=cis), family="Debian", usg_profile=usg_profile)
                 self.assertFalse(accepted)
@@ -415,7 +452,7 @@ class ExceptionsFileTests(unittest.TestCase):
                                                  usg_profile="cis_level1_server-v1.0.0")
                 self.assertFalse(accepted)
                 self.assertIn("This run uses the Ubuntu Security Guide profile cis_level1_server-v1.0.0, and an exceptions "
-                              "file is only checked against its STIG profile, disa_stig. It must be", message)
+                              "file is only checked against its STIG profile. It must be", message)
 
     def test_a_profile_id_that_is_no_xccdf_id_is_named_as_the_problem(self):
         accepted, message = self.verdict(self.read(profile_id="site_exceptions"))
@@ -452,8 +489,8 @@ class ExceptionsFileTests(unittest.TestCase):
         self.assertEqual(message(self.DESCRIBED),
                          f"lab-rhel: exceptions file tailoring.xml (SHA-256 {'ab' * 32}) extends {STIG_PROFILE}, "
                          "leaves out 2 rule(s) or group(s), sets 1 value(s) and refines 0 rule(s). Left out: "
-                         "grub2_password, partitions. What it leaves out is neither scanned nor fixed in this run; "
-                         "record who accepted each exception.")
+                         "grub2_password, partitions. What it leaves out is neither scanned nor fixed in this run, unless "
+                         "an ID matches no rule, which the log says after the scan; record who accepted each exception.")
         many = dict(self.DESCRIBED, left_out=[f"xccdf_org.ssgproject.content_rule_r{n}" for n in range(45)], left_out_count=45)
         self.assertIn("r39, and 5 more. What it leaves out", message(many))
         # Only the benchmark's prefix is cut: a name that contains _rule_ or _group_ stays whole.
@@ -472,18 +509,19 @@ class ExceptionsFileTests(unittest.TestCase):
     def commands(self, tailored, local_content=False, controller=False):
         variables = {"stig_tailored": tailored, "stig_tailoring_remote": "/var/log/stig-scans/S/tailoring.xml" if tailored else "",
                      "stig_tailoring": self.DESCRIBED, "stig_local_content": local_content, "stig_profile_el": STIG_PROFILE,
-                     "stig_content_profile": "xccdf_mil.disa.stig_profile_MAC-1_Classified", "stig_usg_profile": "disa_stig",
+                     "stig_content_profile": "xccdf_mil.disa.stig_profile_MAC-1_Classified", "stig_usg_chosen": "stig-v1r6",
                      "stig_fetch_remote_resources": False, "stig_remote_dir": "/var/log/stig-scans/S", "stig_phase": "audit",
                      "stig_datastream": "/usr/share/xml/scap/ssg/content/ssg-rhel9-ds.xml"}
         chosen = scan_task("Choose the profile this run scans with")["ansible.builtin.set_fact"]
         variables["stig_scan_profile"] = render(chosen["stig_scan_profile"], **variables)
         self.assertEqual(render(chosen["stig_tailoring_remote"], **variables), variables["stig_tailoring_remote"])
         apply = tasks("playbooks/stig/apply.yml")[0]["tasks"]
-        # The Ubuntu fix builds its command from two task variables; a target that is not the controller
-        # gets the plain usg command.
+        # The Ubuntu fix builds its command from three task variables.
         usg_fix = named(apply, "Apply the vendor remediation on Ubuntu")
         variables.update(stig_is_controller=controller, stig_keep_ssh_client=usg_fix["vars"]["stig_keep_ssh_client"],
                          stig_usg_fix=render(usg_fix["vars"]["stig_usg_fix"], **variables))
+        variables["stig_keep_output"] = render(usg_fix["vars"]["stig_keep_output"], **variables)
+        variables["item"] = "remediate"
         return {name: render(task["ansible.builtin.command"]["argv"], **variables) for name, task in (
             ("el", scan_task("Scan Enterprise Linux against the vendor STIG profile")),
             ("usg", scan_task("Scan Ubuntu with the Ubuntu Security Guide STIG profile")),
@@ -496,21 +534,24 @@ class ExceptionsFileTests(unittest.TestCase):
         stream, folder = "/usr/share/xml/scap/ssg/content/ssg-rhel9-ds.xml", "/var/log/stig-scans/S"
         self.assertEqual(commands["el"], ["oscap", "xccdf", "eval", "--profile", STIG_PROFILE, "--results",
                                           f"{folder}/audit.xml", "--report", f"{folder}/audit.html", stream])
-        self.assertEqual(commands["usg"], ["usg", "audit", "disa_stig", "--results-file", f"{folder}/audit.xml",
+        self.assertEqual(commands["usg"], ["usg", "audit", "stig-v1r6", "--results-file", f"{folder}/audit.xml",
                                            "--html-file", f"{folder}/audit.html"])
         self.assertEqual(commands["el_fix"], ["oscap", "xccdf", "eval", "--remediate", "--profile", STIG_PROFILE, "--results",
                                               f"{folder}/remediate.xml", "--report", f"{folder}/remediate.html", stream])
-        self.assertEqual(commands["usg_fix"], ["usg", "fix", "disa_stig"])
+        # usg fix keeps no record of its own, so its output goes to a file beside the scans.
+        self.assertEqual(commands["usg_fix"][:2] + commands["usg_fix"][3:],
+                         ["/bin/sh", "-c", "usg-fix", "usg", "fix", "stig-v1r6"])
+        self.assertIn(f"log={folder}/remediate.log;", commands["usg_fix"][2])
         self.assertEqual(self.commands(False, local_content=True)["local"],
                          ["oscap", "xccdf", "eval", "--profile", "xccdf_mil.disa.stig_profile_MAC-1_Classified", "--results",
                           f"{folder}/audit.xml", "--report", f"{folder}/audit.html", f"{folder}/content.xml"])
 
-    def test_on_its_own_controller_the_ubuntu_fix_gives_the_ssh_client_its_files_back(self):
-        # usg works with umask 077 and leaves the SSH client's files for root only, which ends ssh for the
-        # semaphore account. The fix and the repair are one command: no later task could connect.
-        for tailored, tail in ((False, ["usg", "fix", "disa_stig"]),
-                               (True, ["usg", "fix", "--tailoring-file", "/var/log/stig-scans/S/tailoring.xml"])):
-            argv = self.commands(tailored, controller=True)["usg_fix"]
+    def test_the_ubuntu_fix_gives_the_ssh_client_its_files_back(self):
+        # usg works with umask 077 and leaves the SSH client's files for root only, which ends ssh for every other
+        # account, on a controller for semaphore. The fix and the repair are one command: no later task could connect.
+        for controller, tailored, tail in ((False, False, ["usg", "fix", "stig-v1r6"]), (True, False, ["usg", "fix", "stig-v1r6"]),
+                                           (True, True, ["usg", "fix", "--tailoring-file", "/var/log/stig-scans/S/tailoring.xml"])):
+            argv = self.commands(tailored, controller=controller)["usg_fix"]
             self.assertEqual(argv[:2] + argv[3:], ["/bin/sh", "-c", "usg-fix"] + tail)
         script = argv[2]
         self.assertIn("/etc/ssh/ssh_config.d", script)
@@ -522,15 +563,18 @@ class ExceptionsFileTests(unittest.TestCase):
             (folder / "50-site.conf").chmod(0o644)
             (folder / "notes.txt").write_text("not a configuration file\n")
             (folder / "notes.txt").chmod(0o600)
-            # A stand-in usg: it writes its files as usg does and ends with a status of its own.
+            # A stand-in usg: it writes its files and its output as usg does and ends with a status of its own.
             (binaries / "usg").write_text(f"#!/bin/sh\necho \"usg $*\"\numask 077\necho 'Host *' > {folder}/00-cipher-list.conf\n"
-                                          f"echo 'Host *' > {folder}/00-mac-list.conf\nexit 3\n")
+                                          f"echo 'Host *' > {folder}/00-mac-list.conf\n"
+                                          "for n in $(seq 40); do echo \"Remediating rule $n/40\" >&2; done\nexit 3\n")
             (binaries / "usg").chmod(0o755)
-            result = subprocess.run(["/bin/sh", "-c", script.replace("/etc/ssh/ssh_config.d", str(folder)), *argv[3:]],
-                                    capture_output=True, text=True, timeout=30,
+            script = script.replace("/etc/ssh/ssh_config.d", str(folder)).replace("/var/log/stig-scans/S", work)
+            result = subprocess.run(["/bin/sh", "-c", script, *argv[3:]], capture_output=True, text=True, timeout=30,
                                     env={"PATH": f"{binaries}{os.pathsep}/usr/bin:/bin"})
-            self.assertEqual((result.returncode, result.stdout, result.stderr),
-                             (3, "usg fix --tailoring-file /var/log/stig-scans/S/tailoring.xml\n", ""))
+            # The whole output is in the file; the task shows its end, where the reason for a failure is.
+            log = Path(work, "remediate.log").read_text().splitlines()
+            self.assertEqual((len(log), log[0]), (41, "usg fix --tailoring-file /var/log/stig-scans/S/tailoring.xml"))
+            self.assertEqual((result.returncode, result.stdout.splitlines(), result.stderr), (3, log[-20:], ""))
             modes = {path.name: oct(path.stat().st_mode & 0o777) for path in folder.iterdir()}
             self.assertEqual(modes, {"00-cipher-list.conf": "0o644", "00-mac-list.conf": "0o644",
                                      "50-site.conf": "0o644", "notes.txt": "0o600"})
@@ -548,7 +592,7 @@ class ExceptionsFileTests(unittest.TestCase):
         # usg: the file instead of a profile name, as Canonical documents it.
         self.assertEqual(commands["usg"][:4], ["usg", "audit", "--tailoring-file", remote])
         self.assertNotIn("disa_stig", commands["usg"])
-        self.assertEqual(commands["usg_fix"], ["usg", "fix", "--tailoring-file", remote])
+        self.assertEqual(commands["usg_fix"][-4:], ["usg", "fix", "--tailoring-file", remote])
         local = self.commands(True, local_content=True)["local"]
         self.assertEqual(local[3:7], ["--tailoring-file", remote, "--profile", tailored])
 
@@ -558,14 +602,24 @@ class ExceptionsFileTests(unittest.TestCase):
         self.assertEqual(copy["ansible.builtin.copy"], {"src": "{{ stig_tailoring_source }}", "dest": "{{ stig_tailoring_remote }}",
                                                         "owner": "root", "group": "root", "mode": "0600"})
         summarize = scan_task("Summarize the fetched XCCDF result on the controller")
-        variables = {"ansible_search_path": ["/opt/ansible-lab/playbooks/tasks"], "stig_fetch_dir": "/srv/u/stig-reports/rhel/9/S",
-                     "inventory_hostname": "lab-rhel", "stig_phase": "before", "stig_tailoring_source": "/opt/t.xml"}
-        base = ["/usr/bin/python3", "/opt/ansible-lab/scripts/summarize_xccdf.py",
-                "/srv/u/stig-reports/rhel/9/S/lab-rhel/before.xml", "--findings",
-                "/srv/u/stig-reports/rhel/9/S/lab-rhel/before-findings.csv"]
-        argv = summarize["ansible.builtin.command"]["argv"]
-        self.assertEqual(render(argv, stig_tailored=False, **variables), base)
-        self.assertEqual(render(argv, stig_tailored=True, **variables), base + ["--tailoring", "/opt/t.xml"])
+        folder = render(summarize["vars"]["stig_host_dir"], stig_fetch_dir="/srv/u/stig-reports/rhel/9/S",
+                        inventory_hostname="lab-rhel")
+
+        def argv(phase, tailored=False):
+            return render(summarize["ansible.builtin.command"]["argv"], stig_phase=phase, stig_tailored=tailored,
+                          ansible_search_path=["/opt/ansible-lab/playbooks/tasks"], stig_host_dir=folder,
+                          stig_tailoring_source="/opt/t.xml")
+
+        def base(phase):
+            return ["/usr/bin/python3", "/opt/ansible-lab/scripts/summarize_xccdf.py", f"{folder}/{phase}.xml",
+                    "--findings", f"{folder}/{phase}-findings.csv", "--summary", f"{folder}/{phase}-summary.json"]
+
+        self.assertEqual(folder, "/srv/u/stig-reports/rhel/9/S/lab-rhel")
+        self.assertEqual(argv("before"), base("before"))
+        self.assertEqual(argv("before", tailored=True), base("before") + ["--tailoring", "/opt/t.xml"])
+        # After the fixes the summary also reads the scan before them and what oscap recorded in between.
+        self.assertEqual(argv("after"), base("after") + ["--before", f"{folder}/before.xml", "--fixes", f"{folder}/remediate.xml",
+                                                         "--fixes", f"{folder}/remediate-again.xml"])
 
     def test_both_playbooks_take_the_variable_and_apply_fixes_after_the_first_scan(self):
         for playbook in STIG_PLAYBOOKS:
@@ -581,20 +635,22 @@ class ReleaseAndFindingsLineTests(unittest.TestCase):
     """Each scan says which STIG release its content follows and lists the failing rules by category."""
 
     SUMMARY = {"content": {"line": "STIG release V2R9: profile 'DISA STIG for Red Hat Enterprise Linux 9' in 'Guide' 0.1.82, "
-                                   "file /usr/share/xml/scap/ssg/content/ssg-rhel9-ds.xml, scanner cpe:/a:redhat:openscap:1.3.14"},
+                                   "file /usr/share/xml/scap/ssg/content/ssg-rhel9-ds.xml, scanner cpe:/a:redhat:openscap:1.3.14",
+                           "from_disa": False},
                "failed_by_category": {"CAT I": 2, "CAT II": 9, "CAT III": 3, "unrated": 1},
                "failed_cat_i": ["RHEL-09-212010 (grub2_password): Set Boot Loader Password in grub2",
                                 "RHEL-09-671010 (sysctl_crypto_fips_enabled): Set kernel parameter"],
                "failed_cat_i_ids": ["RHEL-09-212010", "RHEL-09-671010"],
+               "undecided_cat_i_ids": ["RHEL-09-231190"],
                "findings_file": "/srv/u/stig-reports/rhel/9/S/lab-rhel/audit-findings.csv",
                "has_scanner_errors_or_unknowns": False}
 
     def line(self, prefix, summary=None, **variables):
         task = scan_task(prefix)
         stdout = json.dumps(self.SUMMARY if summary is None else summary)
-        variables = {"inventory_hostname": "lab-rhel", "stig_summary": {"rc": 0, "stdout": stdout}, "stig_local_content": False,
-                     "stig_tailored": False, **variables}
-        if not all(render("{{ " + condition + " }}", **variables) for condition in task["when"]):
+        variables = {"inventory_hostname": "lab-rhel", "stig_report": kept({"rc": 0, "stdout": stdout}),
+                     "stig_local_content": False, "stig_tailored": False, **variables}
+        if not render("{{ " + task["when"] + " }}", **variables):
             return False, ""
         for name, expression in task["vars"].items():
             variables[name] = render(expression, **variables)
@@ -608,6 +664,13 @@ class ReleaseAndFindingsLineTests(unittest.TestCase):
         _shown, text = self.line("Say which STIG release and content the scan measured", stig_tailored=True,
                                  stig_tailoring={"left_out_count": 3}, stig_tailoring_source="/opt/lab/content/rhel/9/tailoring.xml")
         self.assertIn("; with exceptions file tailoring.xml, which leaves out 3 rule(s) or group(s). Compare", text)
+        # What the file changed and added, and without the ID that matched no rule.
+        effect = {"left_out_unknown": ["rule_x"], "rules_added": ["service_sshd_disabled"],
+                  "values_changed": ["var_accounts_passwords_pam_faillock_deny is 100 instead of 3"]}
+        _shown, text = self.line("Say which STIG release and content the scan measured", dict(self.SUMMARY, tailoring=effect),
+                                 stig_tailored=True, stig_tailoring={"left_out_count": 3}, stig_tailoring_source="/x/tailoring.xml")
+        self.assertIn("which leaves out 2 rule(s) or group(s), changes 1 value(s): var_accounts_passwords_pam_faillock_deny is "
+                      "100 instead of 3, adds 1 rule(s) to the profile: service_sshd_disabled. Compare", text)
         _shown, text = self.line("Say which STIG release and content the scan measured", stig_local_content=True,
                                  stig_content_source="/opt/lab/content/rhel/9/U_RHEL_9_V2R10_STIG_SCAP_1-3_Benchmark.xml")
         self.assertIn("1.3.14, copied from U_RHEL_9_V2R10_STIG_SCAP_1-3_Benchmark.xml; no exceptions file.", text)
@@ -615,12 +678,23 @@ class ReleaseAndFindingsLineTests(unittest.TestCase):
     def test_the_failing_rules_line_counts_categories_and_names_cat_i(self):
         shown, text = self.line("List the failing rules by severity category")
         self.assertTrue(shown)
-        self.assertEqual(text, "lab-rhel: failing rules by DISA category: CAT I (high) 2, CAT II (medium) 9, CAT III (low) 3, "
-                               "without a category 1. CAT I: RHEL-09-212010, RHEL-09-671010. Every failing, unchecked or "
-                               "errored rule is in /srv/u/stig-reports/rhel/9/S/lab-rhel/audit-findings.csv with its "
-                               "category, STIG ID and rule ID.")
+        counts = ("CAT I (high) 2, CAT II (medium) 9, CAT III (low) 3, without a category 1. CAT I: RHEL-09-212010, "
+                  "RHEL-09-671010. CAT I the scan did not decide: RHEL-09-231190. Every failing, unchecked or errored rule is in "
+                  "/srv/u/stig-reports/rhel/9/S/lab-rhel/audit-findings.csv.")
+        # The vendor's severity is not DISA's category, and the line says where that one is.
+        self.assertEqual(text, "lab-rhel: failing rules by the vendor's rating: " + counts + " DISA rates some rules "
+                               "differently. For a report, take the categories from DISA: from a scan with its SCAP file, where "
+                               "it publishes one for this system, or from the STIG itself.")
+        disa = dict(self.SUMMARY, content=dict(self.SUMMARY["content"], from_disa=True))
+        self.assertEqual(self.line("List the failing rules by severity category", disa)[1],
+                         "lab-rhel: failing rules by DISA category: " + counts)
+        # An earlier summarizer says neither whose rating it is nor what the scan did not decide.
+        earlier = {key: value for key, value in self.SUMMARY.items() if key != "undecided_cat_i_ids"}
+        earlier["content"] = {"line": self.SUMMARY["content"]["line"]}
+        self.assertIn("by the vendor's rating: CAT I (high) 2, CAT II (medium) 9, CAT III (low) 3, without a category 1. CAT I: "
+                      "RHEL-09-212010, RHEL-09-671010. Every", self.line("List the failing rules by severity category", earlier)[1])
         clean = dict(self.SUMMARY, failed_by_category={"CAT I": 0, "CAT II": 0, "CAT III": 0, "unrated": 0},
-                     failed_cat_i=[], failed_cat_i_ids=[])
+                     failed_cat_i=[], failed_cat_i_ids=[], undecided_cat_i_ids=[])
         self.assertIn("without a category 0. Every failing", self.line("List the failing rules by severity category", clean)[1])
 
     def test_a_summary_without_the_new_keys_shows_neither_line(self):
@@ -629,16 +703,16 @@ class ReleaseAndFindingsLineTests(unittest.TestCase):
         for prefix in ("Say which STIG release and content the scan measured", "List the failing rules by severity category"):
             with self.subTest(task=prefix):
                 self.assertFalse(self.line(prefix, earlier)[0])
-        unavailable = {"rc": 1, "stdout": "", "stderr": "Cannot summarize assessment"}
+        unavailable = kept({"rc": 1, "stdout": "", "stderr": "Cannot summarize assessment"})
         task = scan_task("List the failing rules by severity category")
-        self.assertFalse(all(render("{{ " + condition + " }}", stig_summary=unavailable) for condition in task["when"]))
+        self.assertFalse(render("{{ " + task["when"] + " }}", stig_report=unavailable))
 
 
 class PerSystemPlaybookTests(unittest.TestCase):
     """playbooks/stig/<system>/<version>/ hold thin wrappers around the shared STIG playbooks."""
 
     SAMPLE_FACTS = {"RedHat-9": ("RedHat", "9.8", "9"), "AlmaLinux-9": ("AlmaLinux", "9.8", "9"),
-                    "Rocky-9": ("Rocky", "9.6", "9"), "Ubuntu-24.04": ("Ubuntu", "24.04", "24")}
+                    "Rocky-9": ("Rocky", "9.6", "9"), "OracleLinux-9": ("OracleLinux", "9.8", "9"), "Ubuntu-24.04": ("Ubuntu", "24.04", "24")}
 
     def os_key(self, playbook, facts):
         play = tasks(playbook)[0]
@@ -668,13 +742,29 @@ class PerSystemPlaybookTests(unittest.TestCase):
     def test_the_shared_playbooks_name_each_system_as_its_wrapper_does(self):
         for playbook in STIG_PLAYBOOKS:
             play = tasks(playbook)[0]
-            self.assertEqual((play["vars"]["stig_os_scope"], play["vars"]["stig_report_folder"]), ("", ""))
+            self.assertEqual(play["vars"]["stig_os_scope"], "")
             names = [t["name"] for t in play["pre_tasks"]]
             self.assertLess(names.index("Check scope and supported operating system"),
                             names.index("Name this host's system the way the per-system playbooks do"))
             for scope, facts in self.SAMPLE_FACTS.items():
                 with self.subTest(playbook=playbook, scope=scope):
                     self.assertEqual(self.os_key(playbook, facts), scope)
+
+    def test_a_run_over_every_system_uses_each_hosts_own_folder(self):
+        # The folder holds a host's reports and its exceptions file, so a general run and a per-system run agree.
+        # The key comes from the host's facts, but only a folder of the reviewed list can come out of it.
+        systems = yaml.safe_load((ROOT / "playbooks/vars/stig_systems.yml").read_text())["stig_systems"]
+        for playbook in STIG_PLAYBOOKS:
+            folder = tasks(playbook)[0]["vars"]["stig_report_folder"]
+            for scope, facts in self.SAMPLE_FACTS.items():
+                with self.subTest(playbook=playbook, scope=scope):
+                    chosen = native(folder, stig_systems=systems, stig_os_key=self.os_key(playbook, facts))
+                    wrapper = tasks(f"playbooks/stig/{chosen}/audit.yml")[0]["vars"]
+                    self.assertEqual((wrapper["stig_os_scope"], wrapper["stig_report_folder"]), (scope, chosen))
+            for crafted in (("../../inventories", "9", "9"), ("Ubuntu", "24.04/../../../x", "24"), ("RedHat", "8.10", "8")):
+                with self.subTest(playbook=playbook, crafted=crafted):
+                    with self.assertRaises(jinja2.UndefinedError):
+                        native(folder, stig_systems=systems, stig_os_key=self.os_key(playbook, crafted))
 
     def test_the_system_names_in_messages_match_the_seeded_templates(self):
         systems = yaml.safe_load((ROOT / "playbooks/vars/stig_systems.yml").read_text())["stig_systems"]
@@ -712,10 +802,9 @@ class PerSystemPlaybookTests(unittest.TestCase):
         for playbook in STIG_PLAYBOOKS:
             expression = tasks(playbook)[0]["vars"]["stig_fetch_dir"]
             with self.subTest(playbook=playbook):
-                for folder, expected in (("rhel/9", "/srv/u/stig-reports/rhel/9/S"), ("", "/srv/u/stig-reports/S")):
-                    rendered = jinja2.Environment().from_string(expression).render(
-                        lookup=lambda _kind, _name: "/srv/u", stig_report_folder=folder, stig_stamp="S")
-                    self.assertEqual(rendered.strip(), expected)
+                rendered = jinja2.Environment().from_string(expression).render(
+                    lookup=lambda _kind, _name: "/srv/u", stig_report_folder="rhel/9", stig_stamp="S")
+                self.assertEqual(rendered.strip(), "/srv/u/stig-reports/rhel/9/S")
 
     def test_every_host_of_one_run_shares_its_report_folder(self):
         def now(utc=False, fmt=None):
@@ -803,8 +892,8 @@ class PrivilegeTests(unittest.TestCase):
         # YAML reads [df, --output=size,used] as three items. Every option that takes a
         # comma-separated value must therefore arrive whole, and no item may be a bare word
         # that only makes sense as the rest of such a value.
-        for name in ("report.yml", "reboot.yml"):
-            for play in tasks(f"playbooks/{name}"):
+        for name in ("report.yml", "reboot.yml", "password.yml"):
+            for play in tasks(f"playbooks/operations/{name}"):
                 for task in play.get("pre_tasks", []) + play.get("tasks", []) + play.get("post_tasks", []):
                     command = task.get("ansible.builtin.command")
                     if not isinstance(command, dict) or "argv" not in command:
@@ -812,7 +901,11 @@ class PrivilegeTests(unittest.TestCase):
                     with self.subTest(playbook=name, task=task["name"]):
                         self.assertTrue(all(isinstance(item, str) for item in command["argv"]), command["argv"])
                         if command["argv"][0] == "df":
-                            self.assertEqual(command["argv"], ["df", "--output=size,used,avail,pcent", "--block-size=1M", "/"])
+                            # No path: df ends in error for one that is missing, and a list of paths forgets a file system.
+                            # Network shares and what is always full, such as Azure's disc for a new VM (udf), stay out.
+                            self.assertEqual(command["argv"], ["df", "--local", "--output=size,used,avail,pcent,target", "--block-size=1M"]
+                                             + [f"--exclude-type={kind}" for kind in ("tmpfs", "devtmpfs", "efivarfs", "squashfs",
+                                                                                      "overlay", "iso9660", "udf")])
 
     def test_the_health_report_never_asks_for_sudo(self):
         # It runs right after Ping, before Semaphore holds a sudo password.
@@ -868,7 +961,8 @@ SKIPPED = {"changed": False, "skipped": True, "skip_reason": "Conditional result
 class ReadOnlyOperationsTests(unittest.TestCase):
     """report.yml only reads, in check mode too, and reports instead of failing."""
 
-    READS = {"ansible.builtin.slurp", "ansible.builtin.stat", "ansible.builtin.command", "ansible.builtin.setup"}
+    READS = {"ansible.builtin.slurp", "ansible.builtin.stat", "ansible.builtin.command", "ansible.builtin.setup",
+             "ansible.builtin.find"}
     CONTROLLER = {f"ansible.builtin.{action}" for action in PrivilegeTests.CONTROLLER_ACTIONS}
 
     def test_every_task_only_reads_and_reports_no_change_even_in_check_mode(self):
@@ -885,9 +979,9 @@ class ReadOnlyOperationsTests(unittest.TestCase):
                     if task.get("failed_when") is False:
                         probes_that_may_fail.add(task["name"])
                 self.assertNotIn("ignore_errors", task)
-        # Only reading the root file system may fail the host; every other probe reports unknown.
+        # Only reading the file systems may fail the host; every other probe reports unknown.
         commands = {t["name"] for t in walk(play["tasks"]) if "ansible.builtin.command" in t}
-        self.assertEqual(commands - probes_that_may_fail, {"Measure the root file system"})
+        self.assertEqual(commands - probes_that_may_fail, {"Measure every local file system"})
 
     def report(self, facts, **registered):
         play = tasks("playbooks/operations/report.yml")[0]
@@ -898,33 +992,61 @@ class ReadOnlyOperationsTests(unittest.TestCase):
         return ([" ".join(line.split()) for line in rendered(play, variables, summary)],
                 rendered(play, variables, verdict))
 
+    # 2026-12-25 08:00:00 UTC on the host's own clock, which the ages below are counted from.
+    NOW = 1798185600
+    LOGIN = {"user_id": "svc_ansible", "date_time": {"epoch": str(NOW), "date": "2026-12-25"}}
     UBUNTU = {"host": "lab-ubuntu", "distribution": "Ubuntu", "distribution_version": "24.04",
-              "os_family": "Debian", "kernel": "6.8.0-88-generic"}
+              "os_family": "Debian", "kernel": "6.8.0-88-generic", **LOGIN}
     ALMA = {"host": "lab-alma", "distribution": "AlmaLinux", "distribution_version": "9.6",
-            "os_family": "RedHat", "kernel": "5.14.0-503.el9.x86_64"}
+            "os_family": "RedHat", "kernel": "5.14.0-503.el9.x86_64", **LOGIN}
+
+    @classmethod
+    def sources(cls, *hours_ago):
+        """What the find module returns when the servers of Ubuntu's package sources last answered at these times."""
+        return {"changed": False, "files": [{"path": f"/var/lib/apt/lists/{number}_InRelease", "ctime": cls.NOW - hours * 3600}
+                                            for number, hours in enumerate(hours_ago)]}
+
+    @staticmethod
+    def dnf(*updates, checked="5:30:12"):
+        """What dnf 4.14 prints: the updates and, on standard error, when it last checked the enabled repositories."""
+        line = f"Last metadata expiration check: {checked} ago on Fri Dec 25 02:29:48 2026."
+        return dict(command(0, *updates), stderr=line if checked else "")
+
+    @staticmethod
+    def password(expires):
+        return command(0, "Last password change\t\t\t\t\t: 2026-10-11", f"Password expires\t\t\t\t\t: {expires}",
+                       "Password inactive\t\t\t\t\t: never", "Account expires\t\t\t\t\t\t: never")
+
+    @staticmethod
+    def disks(*rows):
+        """What df --output=size,used,avail,pcent,target prints for the local file systems."""
+        return command(0, "1M-blocks  Used Avail Use% Mounted on", *(f"    {numbers} {mount}" for numbers, mount in rows))
 
     def healthy(self, **changes):
         return dict({
             "report_uptime": encoded("93784.55 180000.10\n"),
             "report_meminfo": encoded("MemTotal:        4028000 kB\nMemFree:  100 kB\nMemAvailable:    3021000 kB\n"),
-            "report_root_fs": command(0, "1M-blocks  Used Avail Use%", "    19940  4567 14340  25%"),
+            "report_disk_fs": self.disks(("19940  4567 14340  25%", "/"), ("1014   203   811  20%", "/boot")),
             "report_failed": command(0),
             "report_reboot_marker": {"changed": False, "stat": {"exists": False}},
             "report_kernels": SKIPPED,
             "report_clock": command(0, "NTP=yes", "NTPSynchronized=yes"),
             "report_apt": command(0, "NOTE: This is only a simulation!", "0 upgraded, 0 newly installed."),
             "report_dnf": SKIPPED,
+            "report_sources": self.sources(5.5, 5.4),
+            "report_chage": self.password("never"),
         }, **changes)
 
     def test_a_healthy_host_is_ok(self):
         summary, verdict = self.report(dict(self.UBUNTU), **self.healthy())
         self.assertEqual(summary, [
             "lab-ubuntu: Ubuntu 24.04, kernel 6.8.0-88-generic, up 1 d 2 h 3 min",
-            "Root file system: 25% used, 14340 MiB free of 19940 MiB. Memory: 25% used, 2950 MiB available of 3933 MiB.",
+            "File system /: 25% used, 14340 MiB free of 19940 MiB. Memory: 25% used, 2950 MiB available of 3933 MiB.",
             "Failed systemd units: 0",
             "Reboot pending: no",
             "Time: synchronized",
-            "Pending package updates: none"])
+            "Pending package updates: none (package data 0 d 5 h old)",
+            "Password of svc_ansible: never expires"])
         self.assertEqual(verdict, "lab-ubuntu: OK")
 
     def test_everything_that_needs_attention_is_listed_on_one_line(self):
@@ -932,21 +1054,62 @@ class ReadOnlyOperationsTests(unittest.TestCase):
             f"unit{n}.service loaded failed failed Unit {n}" for n in range(5)]
         summary, verdict = self.report(dict(self.ALMA), **self.healthy(
             report_meminfo=encoded("MemTotal: 2048000 kB\nMemAvailable: 102400 kB\n"),
-            report_root_fs=command(0, "1M-blocks  Used Avail Use%", "    19940 18943   997  95%"),
+            report_disk_fs=self.disks(("19940 18943   997  95%", "/")),
             report_failed=command(0, *units),
             report_reboot_marker=SKIPPED,
             report_kernels=command(0, "1730000000 5.14.0-570.el9.x86_64", "1727000000 5.14.0-503.el9.x86_64"),
             report_clock=command(0, "NTP=no", "NTPSynchronized=no"),
             report_apt=SKIPPED,
-            report_dnf=command(0, "bash.x86_64", "kernel-core.x86_64", "bash.x86_64")))
+            # A notice that a plugin prints before dnf reads its options is no package, as on RHEL.
+            report_dnf=self.dnf("Not root, Subscription Management repositories not updated",
+                                "bash.x86_64", "kernel-core.x86_64", "bash.x86_64")))
         self.assertIn("Failed systemd units: 7: nfs.mount, -.mount, unit0.service, unit1.service, unit2.service, ...",
                       summary)
         self.assertIn("Reboot pending: yes (running 5.14.0-503.el9.x86_64, newest installed 5.14.0-570.el9.x86_64)",
                       summary)
-        self.assertIn("Pending package updates: 2", summary)
-        self.assertEqual(verdict, "lab-alma: needs attention: root file system 95% full; memory 95% used; "
+        self.assertIn("Pending package updates: 2 (package data 0 d 5 h old)", summary)
+        self.assertEqual(verdict, "lab-alma: needs attention: file system / 95% full; memory 95% used; "
                                   "7 failed systemd unit(s); reboot pending; clock not synchronized, time service "
                                   "inactive; 2 package update(s) pending")
+
+    def test_the_fullest_file_system_counts(self):
+        # RHEL's image in Azure: / has 2 GB and hardly fills, /var is a volume of its own. The STIG asks for one of
+        # their own for /var/log/audit too, and a hardened machine stops when that one is full.
+        for mount, disk, line, verdict in (
+                ("/var", "10230  9923   307  97%", "File system /var: 97% used, 307 MiB free of 10230 MiB.",
+                 "lab-ubuntu: needs attention: file system /var 97% full"),
+                ("/var/log/audit", "10230 10230     0 100%", "File system /var/log/audit: 100% used, 0 MiB free of 10230 MiB.",
+                 "lab-ubuntu: needs attention: file system /var/log/audit 100% full"),
+                ("/data", "10230   307  9923   3%", "File system /home: 11% used, 1814 MiB free of 2038 MiB.", "lab-ubuntu: OK")):
+            with self.subTest(mount=mount):
+                summary, said = self.report(dict(self.UBUNTU), **self.healthy(report_disk_fs=self.disks(
+                    ("2038   174  1864   9%", "/"), (disk, mount), ("2038   224  1814  11%", "/home"))))
+                self.assertTrue(summary[1].startswith(line), summary[1])
+                self.assertEqual(said, verdict)
+
+    def test_a_file_system_that_does_not_answer_does_not_hide_the_others(self):
+        measure = named(tasks("playbooks/operations/report.yml")[0]["tasks"], "Measure every local file system")
+        play = tasks("playbooks/operations/report.yml")[0]
+        # df ends with 1 as soon as one of them fails. Only a machine on which it lists none cannot be read.
+        for answer, failed in ((dict(self.disks(("19940  4567 14340  25%", "/")), rc=1), False), (command(1), True),
+                               ({"rc": 2, "msg": "[Errno 2] No such file or directory: b'df'"}, True)):
+            with self.subTest(answer=answer):
+                self.assertIs(rendered(play, {"report_disk_fs": answer}, "{{ " + measure["failed_when"] + " }}"), failed)
+
+    def test_pending_updates_ask_for_attention_from_their_limit_on(self):
+        # Machines that are patched every week have new updates a day later. 0 leaves them to that job.
+        for limit, updates, asks in ((1, 0, False), (1, 3, True), (50, 49, False), (50, 50, True), (0, 0, False), (0, 87, False),
+                                     # A value that a survey or the table of a variable group hands over as text.
+                                     ("0", 87, False), ("50", 87, True)):
+            with self.subTest(limit=limit, updates=updates):
+                lines = [f"Inst package{number} [1] (2 Ubuntu:24.04/noble-updates [amd64])" for number in range(updates)]
+                summary, said = self.report(dict(self.UBUNTU), report_update_limit=limit,
+                                            **self.healthy(report_apt=command(0, *lines)))
+                self.assertIn(f"Pending package updates: {updates or 'none'} (package data 0 d 5 h old)", summary)
+                self.assertEqual(said, "lab-ubuntu: " + (f"needs attention: {updates} package update(s) pending" if asks else "OK"))
+        # Old package data still asks: nobody knows then what is pending.
+        _summary, said = self.report(dict(self.UBUNTU), report_update_limit=0, **self.healthy(report_sources=self.sources(72)))
+        self.assertEqual(said, "lab-ubuntu: needs attention: package data 3 d 0 h old, run Patch preview")
 
     def test_probes_that_cannot_read_are_reported_not_failed(self):
         summary, verdict = self.report(dict(self.ALMA), **self.healthy(
@@ -957,17 +1120,100 @@ class ReadOnlyOperationsTests(unittest.TestCase):
         self.assertIn("Time: unknown", summary)
         self.assertIn("Pending package updates: not checked; the local package data could not be read without sudo",
                       summary)
-        # A count that could not be made is not a finding.
+        # Nobody looked, so this is no OK either.
         self.assertEqual(verdict, "lab-alma: needs attention: failed systemd units could not be listed; reboot need "
-                                  "unknown; time synchronization unknown")
+                                  "unknown; time synchronization unknown; package updates not checked, run Patch preview")
+
+    def test_old_package_data_is_never_an_all_clear(self):
+        # Seen on 25 December 2026: "none" and "OK" on a machine with 60 updates and lists 12 days old.
+        # One source that answered an hour ago does not make the others new.
+        summary, verdict = self.report(dict(self.UBUNTU), **self.healthy(report_sources=self.sources(1, 291.5)))
+        self.assertIn("Pending package updates: unknown (package data 12 d 3 h old)", summary)
+        self.assertEqual(verdict, "lab-ubuntu: needs attention: package data 12 d 3 h old, run Patch preview")
+        alma = dict(report_reboot_marker=SKIPPED, report_apt=SKIPPED, report_kernels=command(0, "1 5.14.0-503.el9.x86_64"))
+        summary, verdict = self.report(dict(self.ALMA), **self.healthy(
+            **alma, report_dnf=self.dnf("bash.x86_64", checked="2 days, 0:00:12")))
+        self.assertIn("Pending package updates: at least 1 (package data 2 d 0 h old)", summary)
+        self.assertEqual(verdict, "lab-alma: needs attention: 1 package update(s) pending; package data 2 d 0 h old, "
+                                  "run Patch preview")
+        # Just under the two days, and a server that answered in the second after the facts were read.
+        for age, ubuntu, checked in (("1 d 23 h", 47.9, "1 day, 23:59:59"), ("0 d 0 h", -0.001, "0:00:03")):
+            for name, host in (("lab-ubuntu", dict(self.UBUNTU)), ("lab-alma", dict(self.ALMA))):
+                with self.subTest(age=age, host=name):
+                    data = dict(report_sources=self.sources(ubuntu)) if name == "lab-ubuntu" else dict(
+                        alma, report_dnf=self.dnf(checked=checked))
+                    summary, verdict = self.report(host, **self.healthy(**data))
+                    self.assertIn(f"Pending package updates: none (package data {age} old)", summary)
+                    self.assertEqual(verdict, f"{name}: OK")
+
+    def test_no_package_data_is_never_an_all_clear(self):
+        # apt counts no updates without its lists, and dnf none without an enabled repository, as on a
+        # RHEL machine whose registration has lapsed. Neither says so.
+        for host, data in ((self.UBUNTU, {"report_sources": self.sources()}),
+                           (self.ALMA, {"report_reboot_marker": SKIPPED, "report_apt": SKIPPED,
+                                        "report_kernels": command(0, "1 5.14.0-503.el9.x86_64"), "report_dnf": self.dnf(checked=None)})):
+            with self.subTest(host=host["host"]):
+                summary, verdict = self.report(dict(host), **self.healthy(**data))
+                self.assertIn("Pending package updates: unknown (no package data)", summary)
+                self.assertEqual(verdict, f"{host['host']}: needs attention: no package data, run Patch preview")
+
+    def test_the_age_of_the_package_data_comes_from_apts_sources_and_from_dnf_itself(self):
+        play = tasks("playbooks/operations/report.yml")[0]
+        # Each source has one InRelease or Release file, whose change time apt sets at every answer.
+        sources = named(play["tasks"], "Read when each Ubuntu package source last answered")
+        self.assertEqual(sources["ansible.builtin.find"], {"paths": "/var/lib/apt/lists", "patterns": "*Release"})
+        self.assertEqual((sources["register"], sources["when"]), ("report_sources", "ansible_facts['os_family'] == 'Debian'"))
+        # With --quiet dnf keeps the time of its last check to itself, and in another language it has other words.
+        count = named(play["tasks"], "Count pending Enterprise Linux updates")
+        self.assertNotIn("--quiet", count["ansible.builtin.command"]["argv"])
+        # Microsoft's repository signs its metadata, and an account without sudo cannot accept the key for its own use.
+        self.assertLessEqual({"--cacheonly", "--setopt=*.repo_gpgcheck=0"}, set(count["ansible.builtin.command"]["argv"]))
+        self.assertEqual(count["environment"], {"LC_ALL": "C"})
+
+    def test_a_password_that_ends_soon_is_named_while_the_account_can_still_log_in(self):
+        job, by_hand = ", run Set the sudo password", ", set it again as docs/runbooks.md shows"
+        self.assertIn(job.removeprefix(", run "), load("seed-semaphore").LESSON_OF)
+        cases = (
+            ("2026-12-25", "expires on 2026-12-25, in 0 day(s)", job),
+            ("2027-01-08", "expires on 2027-01-08, in 14 day(s)", job),
+            ("2027-01-09", "expires on 2027-01-09, in 15 day(s)", None),
+            # Seen over a connection that was still open: the next login would be refused, and with it any job.
+            ("2026-12-10", "expired on 2026-12-10", by_hand),
+            ("password must be changed", "must be changed at the next login", by_hand),
+        )
+        for expires, text, remedy in cases:
+            with self.subTest(expires=expires):
+                summary, verdict = self.report(dict(self.UBUNTU), **self.healthy(report_chage=self.password(expires)))
+                self.assertIn(f"Password of svc_ansible: {text}", summary)
+                self.assertEqual(verdict, f"lab-ubuntu: needs attention: password of svc_ansible {text}{remedy}" if remedy
+                                 else "lab-ubuntu: OK")
+        # Without chage, or where it may not answer, the report goes on.
+        summary, verdict = self.report(dict(self.UBUNTU), **self.healthy(report_chage={"rc": 2, "msg": "No such file"}))
+        self.assertIn("Password of svc_ansible: expiry unknown, chage could not read it", summary)
+        self.assertEqual(verdict, "lab-ubuntu: OK")
 
     def test_the_running_newest_kernel_needs_no_reboot(self):
         summary, verdict = self.report(dict(self.ALMA, kernel="5.14.0-570.el9.x86_64"), **self.healthy(
             report_reboot_marker=SKIPPED, report_apt=SKIPPED,
             report_kernels=command(0, "1727000000 5.14.0-503.el9.x86_64", "1730000000 5.14.0-570.el9.x86_64"),
-            report_dnf=command(0)))
+            report_dnf=self.dnf()))
         self.assertIn("Reboot pending: no", summary)
         self.assertEqual(verdict, "lab-alma: OK")
+
+    def test_an_oracle_linux_kernel_is_compared_with_its_own_kind(self):
+        play = tasks("playbooks/operations/report.yml")[0]
+        query = named(play["tasks"], "List the installed Enterprise Linux kernels")["ansible.builtin.command"]["argv"]
+        uek = "6.12.0-204.92.4.el9uek.x86_64"
+        for kernel, package in ((uek, "kernel-uek-core"), ("5.14.0-687.61.1.el9_8.x86_64", "kernel-core")):
+            with self.subTest(kernel=kernel):
+                self.assertEqual(rendered(play, {"ansible_facts": {"kernel": kernel}}, query)[-1], package)
+        oracle = dict(self.ALMA, host="lab-oracle", distribution="OracleLinux", distribution_version="9.8", kernel=uek)
+        for newest, answer in ((uek, "no"), ("6.12.0-205.1.1.el9uek.x86_64", "yes")):
+            with self.subTest(newest=newest):
+                summary, _verdict = self.report(dict(oracle), **self.healthy(
+                    report_reboot_marker=SKIPPED, report_apt=SKIPPED, report_dnf=self.dnf(),
+                    report_kernels=command(0, f"1700000000 {uek}", f"1798000000 {newest}")))
+                self.assertTrue(any(line.startswith(f"Reboot pending: {answer}") for line in summary), summary)
 
     def test_the_ubuntu_reboot_marker_counts(self):
         _summary, verdict = self.report(dict(self.UBUNTU), **self.healthy(
@@ -1115,7 +1361,8 @@ class PatchControllerTests(unittest.TestCase):
         # The controller is recognized before the first package changes, which already need to know it.
         names = [task["name"] for task in play["tasks"]]
         self.assertEqual(names[:4], [read["name"], "Recognize the controller this run comes from",
-                                     "Upgrade Ubuntu packages without removals", "Install the EL reboot-check plugin"])
+                                     "Refresh the Ubuntu package lists, in a preview too",
+                                     "Upgrade Ubuntu packages without removals"])
         # The reboot handling runs only after real patching.
         guarded = named(play["tasks"], "Detect and optionally handle a reboot after real patching")
         self.assertEqual(guarded["when"], "not ansible_check_mode")
@@ -1131,7 +1378,7 @@ class PatchControllerTests(unittest.TestCase):
                 self.assertEqual(task["when"], "ansible_facts['os_family'] == 'Debian'")
                 self.assertEqual(rendered(play, {fact: True}, task["environment"]), {"NEEDRESTART_SUSPEND": "1"})
                 self.assertEqual(rendered(play, {fact: False}, task["environment"]), {})
-                names = [entry["name"] for entry in play["tasks"]]
+                names = [entry["name"] for entry in in_order(play)]
                 self.assertLess(names.index("Recognize the controller this run comes from"), names.index(task_name))
 
     @unittest.skipUnless(Templar and Path("/proc/sys/kernel/random/boot_id").exists(),
@@ -1179,12 +1426,102 @@ class PatchControllerTests(unittest.TestCase):
                 self.assertNotIn(".\n", raw)
 
 
+class PatchPreviewTests(unittest.TestCase):
+    """A preview reads fresh package data, so that it shows what the apply installs."""
+
+    @unittest.skipUnless(Templar, "needs ansible-core, as CI installs it")
+    def test_a_preview_refreshes_the_ubuntu_lists_and_changes_no_package(self):
+        # The apt module refreshes nothing in check mode. With lists 12 days old, a preview
+        # showed changed=0 on a machine where the apply then installed 60 updates.
+        [play] = yaml.safe_load((ROOT / "playbooks" / "patching" / "patch.yml").read_text())
+        refresh = named(play["tasks"], "Refresh the Ubuntu package lists")
+        self.assertIs(refresh["check_mode"], False)
+        self.assertIs(refresh["changed_when"], False)
+        self.assertEqual(refresh["when"], "ansible_facts['os_family'] == 'Debian'")
+        # The preview always asks the servers. An apply within the hour works from the same lists.
+        for check_mode, valid in ((True, 0), (False, 3600)):
+            self.assertEqual(rendered(play, {"ansible_check_mode": check_mode}, refresh["ansible.builtin.apt"]),
+                             {"update_cache": True, "cache_valid_time": valid, "lock_timeout": 600,
+                              "auto_install_module_deps": False})
+        # Nothing else that changes a machine runs for real in a preview, and the upgrade works from those lists.
+        self.assertEqual([task["name"] for task in walk(play["tasks"]) if task.get("check_mode") is False],
+                         [refresh["name"], "List the enabled Enterprise Linux repositories",
+                          "Keep the Enterprise Linux package metadata readable, in a preview too"])
+        upgrade = named(play["tasks"], "Upgrade Ubuntu packages without removals")["ansible.builtin.apt"]
+        self.assertEqual((upgrade["upgrade"], upgrade.get("update_cache")), ("dist", None))
+        # dnf refreshes its metadata in check mode too.
+        self.assertIs(named(play["tasks"], "Upgrade Enterprise Linux packages")["ansible.builtin.dnf"]["update_cache"], True)
+
+    @unittest.skipUnless(Templar, "needs ansible-core, as CI installs it")
+    def test_an_enterprise_linux_preview_names_the_packages(self):
+        # Seen on 25 December 2026: a preview said "changed" for 200 updates and named none of them.
+        [play] = yaml.safe_load((ROOT / "playbooks" / "patching" / "patch.yml").read_text())
+        names = [task["name"] for task in play["tasks"]]
+        upgrade = named(play["tasks"], "Upgrade Enterprise Linux packages")
+        show = named(play["tasks"], "Name the Enterprise Linux packages")
+        self.assertEqual(names.index(show["name"]), names.index(upgrade["name"]) + 1)
+        self.assertEqual((upgrade["register"], show["when"]), ("patch_dnf", "patch_dnf_packages | length > 0"))
+        # On Ubuntu the dnf task is skipped, and an up-to-date machine gets no list.
+        for nothing in (SKIPPED, {"changed": False, "results": [], "msg": "Nothing to do"}):
+            self.assertEqual(rendered(play, {"patch_dnf": nothing}, show["vars"]["patch_dnf_packages"]), [])
+        # What the dnf module of ansible-core returns, in check mode as well: the new version and the one it replaces.
+        returned = {"changed": True, "results": ["Installed: sudo-1.9.5p2-14.el9_9.x86_64", "Installed: bash-5.1.8-9.el9.x86_64",
+                                                 "Removed: sudo-1.9.5p2-13.el9.x86_64"]}
+        for check_mode, verb in ((True, "would be installed"), (False, "installed")):
+            variables = {"inventory_hostname": "lab-alma", "ansible_check_mode": check_mode, "patch_dnf": returned}
+            variables["patch_dnf_packages"] = rendered(play, variables, show["vars"]["patch_dnf_packages"])
+            self.assertEqual(rendered(play, variables, show["ansible.builtin.debug"]["msg"]),
+                             f"lab-alma: 2 package(s) {verb}: bash-5.1.8-9.el9.x86_64 sudo-1.9.5p2-14.el9_9.x86_64")
+
+
+    @unittest.skipUnless(Templar, "needs ansible-core, as CI installs it")
+    def test_a_machine_without_repositories_does_not_look_up_to_date(self):
+        # Seen on 25 December 2026: a RHEL machine whose registration had lapsed. dnf has "Nothing to do" there.
+        [play] = yaml.safe_load((ROOT / "playbooks" / "patching" / "patch.yml").read_text())
+        names = [task["name"] for task in play["tasks"]]
+        listed = named(play["tasks"], "List the enabled Enterprise Linux repositories")
+        self.assertEqual(listed["ansible.builtin.command"]["argv"], ["dnf", "--quiet", "repolist", "--enabled"])
+        required = named(play["tasks"], "Require an enabled Enterprise Linux repository")
+        self.assertEqual((names.index(listed["name"]) + 1, names.index(required["name"]) + 1),
+                         (names.index(required["name"]), names.index("Install the EL reboot-check plugin")))
+        condition = "{{ " + required["ansible.builtin.assert"]["that"] + " }}"
+        for answer, enabled in ((command(0), False), (command(0, "repo id      repo name", "baseos       AlmaLinux 9 - BaseOS"), True)):
+            self.assertIs(rendered(play, {listed["register"]: answer}, condition), enabled)
+        self.assertIn("lab-rhel, so it gets no updates.", rendered(play, {"inventory_hostname": "lab-rhel"},
+                                                                  required["ansible.builtin.assert"]["fail_msg"]))
+
+    @unittest.skipUnless(Templar, "needs ansible-core, as CI installs it")
+    def test_the_metadata_of_dnf_stays_readable_on_a_hardened_machine(self):
+        # Seen on 25 December 2026 on a STIG-hardened machine: after Patch, which stored the metadata under
+        # umask 077, the Health report could not read it without sudo.
+        [play] = yaml.safe_load((ROOT / "playbooks" / "patching" / "patch.yml").read_text())
+        names = [task["name"] for task in play["tasks"]]
+        keep = named(play["tasks"], "Keep the Enterprise Linux package metadata readable")
+        self.assertGreater(names.index(keep["name"]), names.index("Upgrade Enterprise Linux packages"))
+        self.assertEqual((keep.pop("when"), keep["ansible.builtin.file"]["path"]),
+                         ("ansible_facts['os_family'] == 'RedHat'", "/var/cache/dnf"))
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder, "dnf")
+            (cache / "baseos-0123456789abcdef" / "repodata").mkdir(parents=True)
+            (cache / "baseos-0123456789abcdef" / "repodata" / "1a2b-primary.xml.gz").touch()
+            (cache / "baseos.solv").touch()
+            for path in [cache, *cache.rglob("*")]:
+                path.chmod(0o700 if path.is_dir() else 0o600)
+            keep["ansible.builtin.file"]["path"] = str(cache)
+            Path(folder, "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [keep]}]))
+            run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "--check", "play.yml"], cwd=folder,
+                                 env=dict(os.environ, HOME=folder), capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertEqual({path.stat().st_mode & 0o777 for path in [cache, *cache.rglob("*")] if path.is_dir()}, {0o755})
+            self.assertEqual({path.stat().st_mode & 0o777 for path in cache.rglob("*") if path.is_file()}, {0o644})
+
+
 class StigApplyControllerTests(unittest.TestCase):
     """A STIG apply whose one target is the controller it comes from never reboots it."""
 
     def tasks(self):
         [play] = yaml.safe_load((ROOT / "playbooks" / "stig" / "apply.yml").read_text())
-        return play, play["tasks"]
+        return play, in_order(play)
 
     def test_the_reboot_is_skipped_for_the_controller_itself(self):
         _play, tasks = self.tasks()
@@ -1220,34 +1557,19 @@ class StigApplyControllerTests(unittest.TestCase):
         for content, allowed, expected in cases:
             with self.subTest(controller=content == here, allowed=allowed):
                 variables = {"inventory_hostname": "lab-rhel", "stig_boot_id": encoded(content), "allow_reboot": allowed,
-                             "ansible_facts": {"os_family": "RedHat"},
-                             "stig_ssh_client_kept": trusted(report["vars"]["stig_ssh_client_kept"]),
-                             "stig_ssh_client_left": trusted(report["vars"]["stig_ssh_client_left"])}
+                             "ansible_facts": {"os_family": "RedHat"}, "stig_password_dates": command(0), "stig_renew_password": "",
+                             "stig_report": {}, **{name: trusted(value) for name, value in report["vars"].items()}}
                 is_controller = rendered(play, variables, fact)
                 self.assertIs(is_controller, content == here)
                 variables.update(stig_is_controller=is_controller)
                 reboots = rendered(play, variables, "{{ allow_reboot and not stig_is_controller }}")
                 self.assertIs(reboots, allowed and content != here)
-                variables.update(stig_controller_note=trusted(report["vars"]["stig_controller_note"]))
-                variables.update(stig_reboot_note=rendered(play, variables, report["vars"]["stig_reboot_note"]))
-                variables.update(stig_ssh_client_note=rendered(play, variables, report["vars"]["stig_ssh_client_note"]))
-                self.assertEqual(variables["stig_ssh_client_note"], "")
-                message = " ".join(rendered(play, variables, report["ansible.builtin.debug"]["msg"]).split())
-                self.assertTrue(message.startswith(f"lab-rhel: vendor remediation applied {expected}. Check console"),
-                                message)
-                self.assertNotIn("\n", rendered(play, variables, report["ansible.builtin.debug"]["msg"]).strip())
-                # On Ubuntu the message says what became of the SSH client's files that usg leaves for root only.
+                lines = rendered(play, variables, report["ansible.builtin.debug"]["msg"])
+                self.assertTrue(lines[0].startswith(f"lab-rhel: vendor remediation applied {expected}. "), lines)
+                self.assertTrue(all("\n" not in line and "  " not in line for line in lines), lines)
+                self.assertIn("What each fix did is in remediate.html", lines[-1])
                 variables["ansible_facts"] = {"os_family": "Debian"}
-                variables.update(stig_ssh_client_note=rendered(play, variables, report["vars"]["stig_ssh_client_note"]))
-                message = " ".join(rendered(play, variables, report["ansible.builtin.debug"]["msg"]).split())
-                kept = ("On this controller the files usg wrote in /etc/ssh/ssh_config.d were made readable again, mode "
-                        "0644, so that ssh keeps working for the semaphore account and for you.")
-                left = ("usg wrote files in /etc/ssh/ssh_config.d that only root can read. Until they are readable, with "
-                        "sudo chmod 0644 /etc/ssh/ssh_config.d/*.conf, the ssh command ends with an error on this machine "
-                        "for every account but root.")
-                self.assertTrue(message.startswith(f"lab-rhel: vendor remediation applied {expected}. "
-                                                   f"{kept if content == here else left} Check console"), message)
-                self.assertNotIn("\n", rendered(play, variables, report["ansible.builtin.debug"]["msg"]).strip())
+                self.assertIn("What each fix did is in remediate.log", rendered(play, variables, report["ansible.builtin.debug"]["msg"])[-1])
 
 
 class PackageLockTests(unittest.TestCase):
@@ -1283,7 +1605,7 @@ class PreflightPathTests(unittest.TestCase):
     may choose between the reviewed files and never name one."""
 
     SYSTEMS = (("Ubuntu", "24.04", "24", "Debian"), ("AlmaLinux", "9.8", "9", "RedHat"),
-               ("Rocky", "9.6", "9", "RedHat"), ("RedHat", "9.8", "9", "RedHat"))
+               ("Rocky", "9.6", "9", "RedHat"), ("RedHat", "9.8", "9", "RedHat"), ("OracleLinux", "9.8", "9", "RedHat"))
     # What a taken-over target could report to load another host's variables, such as its sudo password.
     CRAFTED = "../../inventories/host_vars/lab-alma"
 
@@ -1452,10 +1774,13 @@ class ControllerPathTests(unittest.TestCase):
     sources of copy and template, fetch destinations, vars_files and lookups, each with the
     play variables, set_fact values and task variables it names. The playbooks read facts
     only through ansible_facts. The preflight's include_vars, where a fact chooses between two
-    reviewed files, is the one exception; PreflightPathTests renders it.
+    reviewed files, is the one exception; PreflightPathTests renders it. A fact may also pick one
+    of the folders in vars/stig_systems.yml, which cannot name another one; PerSystemPlaybookTests
+    renders that.
     """
 
     TARGET = re.compile(r"\bansible_facts\b|\bhostvars\b")
+    REVIEWED_FOLDER = "stig_systems[stig_os_key].folder"
 
     def values(self, play):
         """Yield each value the controller acts on, and each definition of a variable it names, by task."""
@@ -1488,7 +1813,7 @@ class ControllerPathTests(unittest.TestCase):
         for name, text in found:
             seen, pending = set(), [text]
             while pending:
-                current = pending.pop()
+                current = pending.pop().replace(self.REVIEWED_FOLDER, "")
                 yield name, current
                 for word in set(re.findall(r"\b[a-z_]\w*", current)) - seen:
                     seen.add(word)

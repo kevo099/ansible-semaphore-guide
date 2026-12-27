@@ -11,7 +11,7 @@ task output. Leave no recurring practice work behind.
 | --- | --- |
 | Edition | Community 2.19.12 |
 | Tested with | ansible-core 2.21.4; RHEL 9.8 controller and Ubuntu 24.04 target |
-| UI or API path | Schedule, Task Templates, project settings; `/api/project/PROJECT_ID/schedules` and `/tasks`; live API tests, UI labels checked against pinned source |
+| UI or API path | Schedule, Task Templates, project settings; `/api/project/PROJECT_ID/schedules` and `/tasks`; live API tests, UI labels checked against the 2.19.12 source |
 | Evidence | [Schedules](validation/2026-09-community.md#schedules), [notifications](validation/2026-09-community.md#notifications), [task control](validation/2026-09-community.md#concurrency-and-task-control), [history](validation/2026-09-community.md#history-audit-and-portability) |
 | Known limits | Stop can leave processes alive; forced queued tasks can still execute; task summaries are paid only; the activity log records no logins or administration |
 
@@ -41,7 +41,7 @@ timezone. Leave **Delete after run** off. Read **Next run time**, then save.
 For API clients, the type is `"run_at"`; `run_at` must be a future timestamp.
 **Send UTC ending in `Z`.** The tested PostgreSQL setup dropped supplied
 offsets: `+05:45` became 5 hours 45 minutes late, and `-04:00` became four hours
-early. That early entry was already past and became inactive. The pinned UI
+early. That early entry was already past and became inactive. The 2.19.12 UI
 source converts its input to UTC first.
 
 ## Check: verify the scheduled run
@@ -143,8 +143,15 @@ run, which still waited. Overlap checks used playbook begin/end output and task
 times.
 
 `max_task_duration_sec` is **not enforced for tasks executed on the server itself**:
-a 30-second local task succeeded with a 15-second setting. The pinned source only
+a 30-second local task succeeded with a 15-second setting. The 2.19.12 source only
 enforces that timeout in remote runner jobs; see [runners](18-runners.md).
+
+What ends a job whose machine went away is the SSH connection check in the
+guide's settings: two minutes without an answer. Measured in December 2026 with
+a machine switched off, the job ended after 135 seconds. Without the check, as
+on a controller installed before `v1.17.0`, it took 980, and every queued job
+waited with it. [`update-runtime.sh`](controller-update.md#do-update-the-ansible-runtime-and-semaphores-ssh-settings)
+adds the check there.
 
 ## Do: observe a queue
 
@@ -277,7 +284,7 @@ recipient list is the real failure recipient list.
 
 Webhooks received success and failure. **Suppress success notifications** on the
 template (API `suppress_success_alerts`) silenced success but preserved failure.
-The pinned source excludes stopped tasks from all alerts; that case was not tested.
+The 2.19.12 source excludes stopped tasks from all alerts; that case was not tested.
 
 | Transport | Server configuration fields | Evidence boundary |
 | --- | --- | --- |
@@ -287,7 +294,7 @@ The pinned source excludes stopped tasks from all alerts; that case was not test
 | Rocket.Chat | `rocketchat_alert`, `rocketchat_url` | Local JSON capture, success and failure |
 | DingTalk | `dingtalk_alert`, `dingtalk_url` | Local JSON capture, success and failure |
 | Gotify | `gotify_alert`, `gotify_url`, `gotify_token` | Local JSON capture, success and failure |
-| Telegram / implicit-TLS e-mail | Present in pinned source | Not tested; no setup recipe here |
+| Telegram / implicit-TLS e-mail | Present in the 2.19.12 source | Not tested; no setup recipe here |
 
 Local captures prove payloads, not real SaaS delivery. Enter credentials
 privately into protected configuration, keeping them out of commands and
@@ -312,7 +319,7 @@ owner. Close the Mailpit tunnel.
 Use a completed Ping task from [chapter 6](06-semaphore.md); this check creates
 no objects. Task history and events work in Community 2.19.12.
 The [live evidence](validation/2026-09-community.md#history-audit-and-portability)
-checked their APIs; the UI labels below come from the pinned 2.19.12 source,
+checked their APIs; the UI labels below come from the 2.19.12 source,
 not a browser test of this procedure.
 
 **Where: browser, as a member of the Ansible Automation project.**
@@ -371,7 +378,7 @@ Match its ID, timestamps, begin/end markers and recap. Use [chapter
 
 The Community **task summary** endpoints returned empty/null data; task
 summaries are **paid only**, separate from working raw-output and stats reads.
-The pinned stats implementation does not populate `avg_duration`; zero is not
+The 2.19.12 stats implementation does not populate `avg_duration`; zero is not
 measured instant execution. These reads create no objects.
 
 ## Do: send service logs to syslog
@@ -397,7 +404,7 @@ Merge this member into `/etc/semaphore/config.json`; retain its other members:
 {"syslog": {"enabled": true, "tag": "semaphore-practice"}}
 ```
 
-Leave `network` and `address` unset to use the local socket. The pinned source
+Leave `network` and `address` unset to use the local socket. The 2.19.12 source
 shows that a connection failure prevents service startup. Restart Semaphore:
 
 ```bash

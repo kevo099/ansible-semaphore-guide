@@ -51,6 +51,9 @@ class CheckInventoryTests(unittest.TestCase):
         self.template.update(arguments=json.dumps(["--limit", "old"]))
         with self.assertRaisesRegex(checker.SelectionError, "two limits"):
             checker.ping_settings(self.client, 1, self.lab)
+        self.template.update(arguments="[]", task_params={"limit": ["lab", "old"]})
+        with self.assertRaisesRegex(checker.SelectionError, "every machine in lab"):
+            checker.ping_settings(self.client, 1, self.lab)
 
     def test_inventory_prompt_warns_that_only_the_saved_default_is_checked(self):
         self.template["task_params"]["allow_override_inventory"] = True
@@ -114,8 +117,18 @@ class CheckInventoryTests(unittest.TestCase):
         seed.log_in.side_effect = SystemExit("login problem")
         with patch.object(checker.importlib.util, "module_from_spec", return_value=seed), \
                 patch.object(checker.importlib.util, "spec_from_file_location", return_value=Mock()), \
-                patch("builtins.print"):
+                patch("builtins.print") as say:
             self.assertEqual(checker.settings(self.lab, None), (checker.PING, "lab"))
+            # Its way on works as printed: through sudo a token in the environment would be gone.
+            [message] = say.call_args.args
+            self.assertIn("the installer's admin password does not log in to Semaphore", message)
+            self.assertTrue(message.endswith(": sudo python3.12 -I controller/check-inventory.py --preflight"), message)
+            self.assertNotIn("SEMAPHORE_API_TOKEN", message)
+            # A stopped Semaphore is not a changed password.
+            seed.log_in.side_effect = OSError("Connection refused")
+            self.assertEqual(checker.settings(self.lab, None), (checker.PING, "lab"))
+            [message] = say.call_args.args
+            self.assertTrue(message.startswith("Checked the inventory only: Semaphore did not answer.\n"), message)
             with self.assertRaisesRegex(checker.SelectionError, "working Semaphore login"):
                 checker.settings(self.lab, None, preflight=True)
             self.assertTrue(seed.log_in.call_args.kwargs["ask"])
@@ -236,14 +249,14 @@ class CheckInventoryTests(unittest.TestCase):
         expected = [("new", "new.example.test"), ("old", None)]
         with unittest.mock.patch("builtins.print") as say:
             checker.check(self.lab, *checker.ping_settings(self.client, 1, self.lab), expected, cli=self.cli)
-            say.assert_any_call("new — selected")
+            say.assert_any_call("new: selected")
             self.template.update(task_params={"limit": ["old"]})
             with self.assertRaises(checker.SelectionError):
                 checker.check(self.lab, *checker.ping_settings(self.client, 1, self.lab),
                               expected + [("other", None), ("missing", None)], cli=self.cli)
-            say.assert_any_call("new — excluded by the Ping Limit")
-            say.assert_any_call("other — outside lab, check [lab:children]")
-            say.assert_any_call("missing — missing from inventory")
+            say.assert_any_call("new: excluded by the Ping Limit")
+            say.assert_any_call("other: outside lab, check [lab:children]")
+            say.assert_any_call("missing: missing from inventory")
             with self.assertRaises(checker.SelectionError):
                 checker.check(self.lab, checker.PING, "lab", [("new", "old.example.test")], cli=self.cli)
             self.assertIn("connection conflict", str(say.call_args))
