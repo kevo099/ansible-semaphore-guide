@@ -219,10 +219,10 @@ other job until step 3 is done: the targets and Semaphore disagree in between, a
 a STIG-hardened target three wrong sudo passwords lock the account.
 
 1. In Semaphore, run **Baseline → Set the sudo password** and type the new password
-   twice, 15 characters or more. The job looks at every machine first and changes
-   nothing when one is off or has another password. If it stops later, its last lines
-   name the machines that have the new password, and the **Limit** for the others. Run
-   it again with that before you go on.
+   twice, 15 characters or more and at most 128. The job looks at every machine
+   first and changes nothing when one is off or has another password. If it stops
+   later, its last lines name the machines that have the new password, and the
+   **Limit** for the others. Run it again with that before you go on.
 2. When the Prod inventory has the same key as its **Sudo Credentials**, run
    **Prod · Set the sudo password** with the same password.
 3. Store it in Semaphore, on the controller:

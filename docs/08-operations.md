@@ -188,7 +188,9 @@ asks for it twice, 15 characters or more.
 - **The present password, typed again,** starts its days anew, and nothing else is
   to do. A [hardened machine](09-security-benchmarks.md#passwords-get-a-last-day)
   needs that before the password's last day, which the Health report names 14 days
-  ahead. One with fewer than 15 characters is refused; take a new one then.
+  ahead. One with fewer than 15 characters is refused; take a new one then. One
+  longer than 128 bytes is refused too: sudo takes 256 at most, and would refuse
+  a longer one once it is set.
 - **A new password** has to get into Semaphore as well, before the next job. Pause
   the schedules. Run the job for Lab, and for Prod too where both inventories have
   the same **Sudo Credentials**. Then store it on the controller, and resume the

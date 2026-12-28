@@ -349,7 +349,10 @@ the key Target sudo password on the controller, in the guide's folder, with
 
     def test_the_entries_are_checked_before_any_connection(self):
         for entries, problem in (((self.NEW, self.NEW + " "), "The two entries differ."),
-                                 (("fourteen chars", "fourteen chars"), "The password has fewer than 15 characters")):
+                                 (("fourteen chars", "fourteen chars"), "The password has fewer than 15 characters"),
+                                 (("a" * 129, "a" * 129), "The password is longer than 128 bytes."),
+                                 # Counted in bytes, as sudo counts: 65 letters of two bytes each.
+                                 (("é" * 65, "é" * 65), "The password is longer than 128 bytes.")):
             with self.subTest(problem=problem):
                 code, output = self.job(entries=entries)
                 self.assertNotEqual(code, 0)
@@ -357,6 +360,13 @@ the key Target sudo password on the controller, in the guide's folder, with
                 # Said once, however many machines the run selects.
                 self.assertEqual((output.count("FAILED!"), self.calls()), (1, []), output)
                 self.assertNotIn("Gather operating-system facts", output)
+
+    def test_the_longest_password_that_is_allowed_is_set(self):
+        # 128 bytes, here 64 letters of two bytes each. One byte more is refused above, before any connection.
+        longest = "é" * 64
+        code, output = self.job(entries=(longest, longest))
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.holds(longest), self.holds(self.FORMER)), (list(self.NAMES), []))
 
     def test_a_password_in_a_file_of_the_inventory_is_refused(self):
         # Each of the three names that the sudo plugin reads.
