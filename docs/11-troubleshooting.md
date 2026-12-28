@@ -13,6 +13,8 @@ or loosen security controls without understanding what failed.
 | --- | --- | --- |
 | `add-target.sh` refuses a newly onboarded target's lines, or the target fails Ping or its first sudo task | Which onboarding step did not finish | Follow [when a step fails](stage-4-add-target-first-job.md#when-a-step-fails) in Stage 4; a failed script or cloud-init run has its own table at the end of [Stage 2](stage-2-existing-machines.md#when-it-fails) and [Stage 3](stage-3-new-vms-cloud-init.md#when-it-fails). |
 | SSH times out | Correct guest/address, route, firewall and listening SSH service | Use the trusted console to verify networking and daemon state. |
+| Neither a job nor SSH reaches a hardened Enterprise Linux machine that is running, and its console says that the root account is locked | Whether the file system with `/var/log/audit` was full | The audit service took the machine to single-user mode, and a restart ends the same way. Go back to the recovery point, then [make room](09-security-benchmarks.md#the-audit-log-needs-room). |
+| Azure's Run Command fails on a machine in FIPS mode with `decrypting protected settings` and `unsupported` | `cat /proc/sys/crypto/fips_enabled` | [Opt the VM in](platform-azure.md#optional-do-the-vendor-stig-lessons-on-azure-targets) once; the VM agent then encrypts in a way that FIPS mode allows. |
 | Host-key mismatch | Was the guest rebuilt, rolled back, or replaced at the same address? | Verify the current fingerprint through a trusted independent path before updating only its matching pin. For a lab target, [the runbook for a changed host key](runbooks.md#a-target-was-rebuilt-or-shows-a-changed-host-key) has the steps. |
 | Permission denied (publickey) | Login name, selected key, authorized-key permissions and algorithm policy | Compare the intended public key to the target's authorized key; inspect the SSH debug output privately. After a controller rebuild, see [the runbook](runbooks.md#the-controller-was-rebuilt). |
 | CLI works, Semaphore fails | Service-user known-hosts, agent key, inventory and sudo credential | Reproduce in the service context; do not disable host checking. |
@@ -22,12 +24,19 @@ or loosen security controls without understanding what failed.
 | Semaphore cannot read a file (`Permission denied`) in a folder or bare repository it reads through the `semaphore` group | The file's group and mode, for example `find DIR ! -group semaphore` | Hand the file to the group with `sudo chgrp semaphore` and make it group-readable; do not add your account to that group or loosen the folder. |
 | `requiretty` or sudo/PTY issue | Scoped sudoers settings and pipelining | Validate the intended service account's rule with `visudo`; preserve password-backed sudo. |
 | Only earlier hosts appear or the job reports a partial inventory | Inventory source, `[lab:children]`, template Limit and CLI args | [Compare the inventory graph and the play's selected names](stage-4-add-target-first-job.md#check-which-hosts-ping-selects) as the service account. Fix any parse error first. |
-| No hosts matched | Working directory, inventory path, `lab` group and `--limit` | Run `ansible-inventory --graph` and `--list-hosts` before applying anything. |
+| No hosts matched, or `Could not match supplied host pattern, ignoring: NAME` | The spelling in **Limit**, whether the machine is [in Prod](inventory-environments.md#run-jobs-on-prod), then the working directory, inventory path and `lab` group | Nothing ran. Correct the name or run the **Prod** job. Semaphore joins the entries of **Limit** with commas, so beside another entry write `!NAME`, not `lab:!NAME`. From a terminal, run `ansible-inventory --graph` and `--list-hosts` before applying anything. |
 | Explicit limit rejected | Missing limit or literal `all`/`*` | Name one approved target or the intended lab group. |
-| Reboot option rejected | Boolean versus string | Use JSON `{"allow_reboot":true}` in extra variables. |
+| `No baseline preview was saved`, `No patch preview was saved` or `Missing or different ... preview` | Whether a preview ran since the last apply, which uses it up, also when it is refused; whether a selected machine was off; whether both had the same Limit | Run the preview again, then the apply with the same Limit. [Leave out a machine that is off](08-operations.md#when-one-machine-is-off) with the Limit that the message names, in both. |
+| `Missing sudo password` only in **Prod ·** jobs | **Inventory → Prod** has no Sudo Credentials | [Choose the key there](inventory-environments.md#run-jobs-on-prod). |
+| After **STIG apply** no other machine reaches an application, or its service fails at a restart with `Operation not permitted` | On the machine `sudo firewall-cmd --list-all` and `sudo ausearch -m fanotify -ts recent` | The fixes started `firewalld` and `fapolicyd`. [Open the port and trust the folder](09-security-benchmarks.md#a-machine-that-serves-an-application). |
+| Reboot option rejected | Boolean versus string | Use JSON `{"allow_reboot":true}`: with `-e` in the terminal, and in Semaphore in the template's variable group, as **Allow required reboot** has it. |
+| A launch through the API ends with HTTP 400, `variable "..." is not declared in the template survey` | The task's extra variables | Since 2.19.19 Semaphore accepts only the variables that the template's survey declares. Add the variable to the [survey](14-inputs-and-templates.md#do-collect-a-survey), or set it in a variable group. |
+| A job stands still on one machine, and every job behind it waits | Whether that machine was switched off or lost its network during the job, or within a minute after the job before it | The SSH connection check ends the job after two minutes; a test measured 135 seconds, and 980 without it. A controller installed before `v1.17.0` gets it from [`update-runtime.sh`](controller-update.md#do-update-the-ansible-runtime-and-semaphores-ssh-settings). |
+| An `ansible` command on the controller ends with `could not initialize the preferred locale` | `locale`: at login Ubuntu takes over the locale that your workstation sends, and the controller may not have it | Run `export LC_ALL=C.UTF-8` in that session, then the command again. |
 | Check mode skipped work | A required package, directory or group is not installed yet | Read the explanation and verify the dependent task after the first real apply. |
 | Package-manager lock | Another package update is active | On Ubuntu, the lessons, the STIG scan and onboarding wait up to ten minutes for the apt lock, so a run soon after a VM's first boot can pause while its first updates finish. On Enterprise Linux, dnf waits until the other package operation finishes. A lock error after that still means: wait for the owning operation; do not delete lock files or kill it blindly. |
 | `sudo` fails for `svc_ansible` on a STIG-hardened host even with the right password | `pam_faillock` locked the account after three wrong passwords within 15 minutes; the vendor STIG sets no automatic unlock | `sudo faillock --user svc_ansible` shows the failures. Reset as root, from the console or Azure Run Command, with `faillock --user svc_ansible --reset`, then correct the password Ansible or Semaphore uses, as [the runbook](runbooks.md#svc_ansible-is-locked-out-after-hardening) shows. |
+| Every job for a hardened machine fails, Ping included, with `Password change required but no TTY available` or `Your password has expired` | The STIG limits how many days a password lasts, and the one of `svc_ansible` is over; SSH then refuses its key as well | Set it again, the same one if you like, as [the runbook](runbooks.md#every-job-on-a-hardened-machine-fails-the-password-has-expired) shows. |
 | Task appears finished but recap is incomplete | Output persistence and stream timing | Wait for the complete host recap, then inspect the actual failure. |
 | Browser works but task is queued | Application concurrency and another running task | Check task state before launching duplicates. |
 | Restored UI cannot decrypt keys | Matching database and access-key encryption configuration | Restore the matching private configuration; generating a new key will not decrypt the old records. |
@@ -100,6 +109,7 @@ has the four rules and the two commands that end them.
 | The installer stops at once: the rules are written, but the running `fapolicyd` does not apply them yet | The rules were written and not loaded, or loaded seconds ago; run `sudo fagenrules --load`, wait a few seconds and run the installer again. |
 | The installer stops at once: a rule cannot name a path with a space in it | The lab folder or the guide's folder has a space in its path; move it. |
 | A template for a playbook you just created fails with `Permission denied` | `umask 077` made the file `-rw-------`. |
+| Every Semaphore job ends at once with `Unexpected Exception, this is probably a bug: cannot access local variable 'full_paths'` | You ran a playbook in the lab folder under `umask 077`, so Python made `playbooks/callback_plugins/__pycache__` for you alone, and Ansible stops where it cannot list a folder beside its plugins. `sudo python3.12 controller/check-controller.py` names the folder and prints the two commands that open it. An installation or update from `v1.17.0` on makes the folder beforehand, and then it stays open. |
 | Semaphore does not start after `allow_filesystem_mark = 1`: `Failed to execute /usr/local/bin/semaphore` | `fapolicyd` now watches the service and the rules are missing. |
 
 ### Every job is unreachable on an Ubuntu machine hardened with `usg`
@@ -116,17 +126,41 @@ has the cause. Make them readable again:
 sudo chmod 0644 /etc/ssh/ssh_config.d/*.conf
 ```
 
-### A job on an Ubuntu controller ends while it installs packages on the controller
+### A job ends while it installs packages on the controller itself
 
 The task stops without a result, and `journalctl -u semaphore` shows
-`Stopping semaphore.service` in the middle of it. After a package change that
-updates a library, Ubuntu's `needrestart` restarts the services that use it,
-and Semaphore, which runs the job, is one of them. The guide's **Patch** and
-**STIG apply** playbooks suspend it where the target is the controller the run
-comes from. In a playbook of your own that installs or upgrades packages on
-the controller, give that task `environment: {NEEDRESTART_SUSPEND: "1"}`, and
-run `sudo needrestart` from the controller's terminal afterwards. Enterprise
-Linux has no such automatic restart.
+`Stopping semaphore.service` in the middle of it. The package change stopped
+Semaphore, which runs the job:
+
+- **A library that Semaphore uses, on Ubuntu.** `needrestart` restarts the
+  services that use an updated library. The guide's **Patch** and **STIG
+  apply** playbooks suspend it where the target is the controller the run
+  comes from. In a playbook of your own that installs or upgrades packages on
+  the controller, give that task `environment: {NEEDRESTART_SUSPEND: "1"}`,
+  and run `sudo needrestart` from the controller's terminal afterwards.
+  Enterprise Linux has no such automatic restart.
+- **PostgreSQL, on either system.** Semaphore needs it and goes down with it,
+  and nothing suspends that. When PostgreSQL is among the updates that **Patch
+  preview** lists for the controller, install them from its own terminal while
+  no job runs, with `sudo apt-get upgrade` or `sudo dnf upgrade`.
+
+### Semaphore stays stopped after Ubuntu updated PostgreSQL
+
+Ubuntu installs security updates by itself, usually between 6 and 7 in the
+morning. To update PostgreSQL it stops the database, and Semaphore stops with
+it. On a controller installed before `v1.17.0` only the database starts again:
+the UI does not answer and schedules do not run. Start Semaphore, then let
+PostgreSQL's unit start it from now on:
+
+```bash
+sudo systemctl start semaphore
+sudo bash controller/update-runtime.sh
+sudo bash controller/update-runtime.sh --apply
+```
+
+The plan names it `Semaphore's start after a PostgreSQL update`, beside whatever
+else is older than this copy of the guide. On Enterprise Linux an update
+restarts the database, and Semaphore with it.
 
 ### Application allowlisting and temporary modules
 
@@ -171,7 +205,9 @@ PostgreSQL is not listening at all, so read that unit's status and journal;
 `port_3000_only_loopback` or `port_5432_only_loopback` false means it listens
 beyond loopback. On Ubuntu, `postgresql_is_active` checks the cluster unit
 `postgresql@16-main`, because the `postgresql` unit is a wrapper that stays
-active while the cluster is down.
+active while the cluster is down. `service_can_read_playbooks` false means that
+something below the lab folder's `playbooks/` is closed to the `semaphore`
+account; the lines below the report name it and the commands that open it.
 
 Read logs locally and sanitize them before sharing. A successful `/api/ping`
 response verifies an HTTP endpoint; follow it with an authenticated login and
@@ -179,13 +215,44 @@ an actual task. If a configured proxy is involved, verify its loopback bind,
 upstream, original Host header and WebSocket forwarding. The direct SSH tunnel
 does not require a reverse proxy.
 
+## The admin password is lost
+
+`/etc/semaphore/initial-admin-password` holds only the first password. When the
+one you set in the UI is lost, or the only administrator has left, set a new
+one with Semaphore's own command. It asks for the password, so that `sudo` does
+not write it into the system's log. **Where: the controller, as your
+administrator.**
+
+```bash
+sudo bash -c 'cd / && read -rsp "New password: " new && echo && [[ -n $new ]] &&
+  runuser -u semaphore -- /usr/local/bin/semaphore user change-by-login \
+    --login admin --password "$new" --config /etc/semaphore/config.json'
+```
+
+It answers `User admin <admin@example.test> changed!`, and the login works
+without a restart. The password is in the process list while the command runs,
+where the controller's other accounts can read it, so choose a temporary one
+and change it in the UI at once. If the account also has a second factor and
+that is lost too, remove it:
+
+```bash
+sudo bash -c 'cd / && runuser -u semaphore -- /usr/local/bin/semaphore user totp disable \
+  --login admin --config /etc/semaphore/config.json'
+```
+
+`semaphore user --help` lists both commands.
+
+When somebody who could use `sudo` on the controller has left, a new password is not
+enough: [the recipe](runbooks.md#an-administrator-leaves) replaces the service key and the
+sudo password as well.
+
 ## Installer interrupted or failed
 
 The installer is intentionally one-time and refuses existing state. Preserve
-its error and inspect which stages completed. On a disposable fresh VM, a
-rebuild from the clean baseline may be simplest. If data or credentials now
-matter, use the manual stage/recovery procedure; do not remove the ownership
-files or database just to make the installer run again.
+its error, then return to the clean snapshot, create the VM again, or
+[start over](stage-1-controller.md#start-over-after-a-stop), which removes what
+the stopped run made. On a controller that was finished and is in use, none of
+these is the way; [chapter 10](10-recovery.md) is.
 
 Both installers download and check the Semaphore archive, and build
 `/opt/ansible-venv`, before they create any state they refuse on a rerun. A
@@ -195,10 +262,9 @@ installer installs PostgreSQL 16 after the virtual environment. If that install
 fails before it creates `/etc/postgresql` or `/var/lib/postgresql`, it also
 removes the new `/opt/ansible-venv`, so fix the cause and run `--apply` again;
 if it fails after creating either, it says that a rerun would be refused, and
-the rebuild or manual procedure above applies. With either installer, if the
-`semaphore` account cannot read the lab folder, the installer stops before
-seeding and prints the `seed-semaphore.py` command to run once the permissions
-are fixed.
+you start over as above. With either installer, if the `semaphore` account
+cannot read the lab folder, the installer stops before seeding and prints the
+`seed-semaphore.py` command to run once the permissions are fixed.
 
 On a new Ubuntu VM, unattended upgrades can hold apt's locks for minutes. The
 Ubuntu installer and `expose-semaphore.sh` wait up to ten minutes for the

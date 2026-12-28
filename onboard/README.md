@@ -1,9 +1,9 @@
 # Onboarding files
 
-These files prepare a Linux machine, Ubuntu 24.04 or AlmaLinux, Rocky Linux or
-RHEL 9, for the guide's automation account, `svc_ansible`: the controller's
-service key as its only login, sudo with its own password, and an SSH drop-in
-that requires a key for it. The folders follow the guide's stages:
+These files prepare a Linux machine, Ubuntu 24.04 or AlmaLinux, Oracle Linux,
+Rocky Linux or RHEL 9, for the guide's automation account, `svc_ansible`: the
+controller's service key as its only login, sudo with its own password, and an
+SSH drop-in that requires a key for it. The folders follow the guide's stages:
 `existing/` is [Stage 2](../docs/stage-2-existing-machines.md), for a machine
 that already runs; `new-vm/` is [Stage 3](../docs/stage-3-new-vms-cloud-init.md),
 for a VM you are about to create. Both stages hand off to

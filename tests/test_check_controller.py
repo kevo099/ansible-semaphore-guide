@@ -6,7 +6,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
 import tempfile
 import types
 import unittest
@@ -77,6 +79,62 @@ class ReadinessParsingTests(unittest.TestCase):
         self.assertIn("sudo", str(refused.exception.code))
 
 
+@unittest.skipIf(os.geteuid() == 0, "root can read everything")
+class ClosedToServiceTests(unittest.TestCase):
+    """The real find on real modes; the test's own account stands in for the service's."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.playbooks = Path(directory.name, "lab folder", "playbooks")
+        for name in ("baseline/ping.yml", "site/mine.yml", "site/roles/web/tasks/main.yml", "site/.mine.yml.swp",
+                     "callback_plugins/lab_selection.py", "callback_plugins/__pycache__/lab_selection.cpython-312.pyc"):
+            (self.playbooks / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.playbooks / name).write_text("")
+
+    def close(self, *names):
+        for name in names:
+            self.addCleanup((self.playbooks / name).chmod, 0o700)
+            (self.playbooks / name).chmod(0)
+
+    def closed(self):
+        return sorted(os.path.relpath(path, self.playbooks) for path in check.closed_to_service(self.playbooks, ()))
+
+    def test_what_no_job_needs_is_not_counted(self):
+        self.assertEqual(self.closed(), [])
+        # A run under umask 077 leaves this bytecode, which Python then ignores, and an editor its own copy.
+        self.close("callback_plugins/__pycache__/lab_selection.cpython-312.pyc", "site/.mine.yml.swp")
+        (self.playbooks / "site/gone.yml").symlink_to("/nonexistent")
+        self.assertEqual(self.closed(), [])
+
+    def test_closed_files_and_folders_are_named_once(self):
+        # Also what a link leads to, and a name that is no UTF-8.
+        (self.playbooks / "site/link.yml").symlink_to("mine.yml")
+        odd = os.fsdecode(b"site/caf\xe9\n.yml")
+        (self.playbooks / odd).write_text("")
+        self.close("site/mine.yml", "site/roles", "callback_plugins/__pycache__", odd)
+        self.assertEqual(self.closed(), ["callback_plugins/__pycache__", odd, "site/link.yml", "site/mine.yml", "site/roles"])
+
+    def test_a_closed_lab_folder_is_named_itself(self):
+        # Opening playbooks/, which find cannot even reach, would not help.
+        self.addCleanup(self.playbooks.parent.chmod, 0o700)
+        self.playbooks.parent.chmod(0)
+        self.assertEqual(self.closed(), [".."])
+
+    def test_the_lab_folder_is_the_one_the_services_git_configuration_lists(self):
+        configuration = Path(self.playbooks.parents[1], "gitconfig")
+        lab = self.playbooks.parent
+        for folder in ("/opt/ansible-guide.git", lab):  # the by-hand page's repository has no playbooks/ folder
+            subprocess.run(["git", "config", "--file", configuration, "--add", "safe.directory", folder], check=True)
+        real = subprocess.run
+
+        def run(command, **options):
+            return real([configuration if part == "/etc/semaphore/gitconfig" else part for part in command], **options)
+
+        with mock.patch.object(check.subprocess, "run", run):
+            self.assertEqual(check.playbook_folders(), [self.playbooks])
+
+
 SEMAPHORE = f"LISTEN 0 4096 127.0.0.1:3000 {ANY}:*"
 POSTGRESQL = f"LISTEN 0 200 127.0.0.1:5432 {ANY}:*\nLISTEN 0 200 [::1]:5432 [::]:*"
 NGINX_443 = f"LISTEN 0 511 {ANY}:443 {ANY}:* {NGINX}"
@@ -105,7 +163,8 @@ class Ping:
 class ReportTests(unittest.TestCase):
     """main() on a simulated controller: its files in a temporary folder, services and listeners stubbed."""
 
-    def report(self, exposure="loopback", active=UBUNTU_UNITS, listeners=None, ping=True, ubuntu=True, ssh_starts=True):
+    def report(self, exposure="loopback", active=UBUNTU_UNITS, listeners=None, ping=True, ubuntu=True, ssh_starts=True,
+               closed=()):
         interface, default_listeners = EXPOSURES[exposure]
         with tempfile.TemporaryDirectory() as directory:
             settings = Path(directory, "etc", "semaphore")
@@ -128,6 +187,8 @@ class ReportTests(unittest.TestCase):
                 if arguments[-3:] == ["ssh", "-G", "127.0.0.1"]:
                     # As the service account, which is the one that starts ssh for a job.
                     return arguments[:4] == ["runuser", "-u", "semaphore", "--"] and ssh_starts
+                if arguments[-1] == "--version":
+                    self.ansible = arguments
                 return True
 
             opener = mock.Mock()
@@ -143,7 +204,10 @@ class ReportTests(unittest.TestCase):
                     mock.patch.object(check.subprocess, "check_output",
                                       return_value="\n".join(listeners or default_listeners)), \
                     mock.patch.object(check.urllib.request, "build_opener", return_value=opener), \
+                    mock.patch.object(check, "playbook_folders", return_value=[Path("/srv/lab/playbooks")]), \
+                    mock.patch.object(check, "closed_to_service", return_value=list(closed)), \
                     contextlib.redirect_stdout(io.StringIO()) as output, \
+                    contextlib.redirect_stderr(io.StringIO()) as self.advice, \
                     self.assertRaises(SystemExit) as ended:
                 check.main()
         report = json.loads(output.getvalue())
@@ -172,6 +236,34 @@ class ReportTests(unittest.TestCase):
         # After the Ubuntu STIG usg leaves two files of the SSH client's configuration for root only.
         self.assertEqual(self.new_failures(ssh_starts=False), {"service_can_start_ssh"})
         self.assertTrue(self.report()["service_can_start_ssh"])
+
+    def test_what_the_service_cannot_read_is_named_with_the_commands_that_open_it(self):
+        self.report()
+        self.assertEqual(self.advice.getvalue(), "")
+        bytecode = "/srv/lab/playbooks/callback_plugins/__pycache__"
+        self.assertEqual(self.new_failures(closed=[bytecode]), {"service_can_read_playbooks"})
+        self.report(closed=[bytecode, "/srv/lab/playbooks/site/my play.yml"])
+        self.assertEqual(self.advice.getvalue(), "The semaphore account cannot read these, so jobs that need them fail:\n"
+                         f"  {bytecode}\n  /srv/lab/playbooks/site/my play.yml\nOpen them to it with:\n"
+                         f"  sudo chgrp -R semaphore {bytecode} '/srv/lab/playbooks/site/my play.yml'\n"
+                         f"  sudo chmod -R g+rX {bytecode} '/srv/lab/playbooks/site/my play.yml'\n")
+        self.report(closed=[f"/srv/lab/playbooks/site/{number}.yml" for number in range(6)])
+        self.assertTrue(self.advice.getvalue().endswith("  /srv/lab/playbooks/site/5.yml\nOpen them to it with:\n"
+                                                        "  sudo chgrp -R semaphore /srv/lab/playbooks\n"
+                                                        "  sudo chmod -R g+rX /srv/lab/playbooks\n"))
+        self.assertIn(updater.BYTECODE_FOLDER, updater.readiness_hint("service_can_read_playbooks"))
+
+    def test_ansible_does_not_depend_on_the_locale_of_the_administrators_workstation(self):
+        # sshd on Ubuntu passes it on, and the machine may not have it.
+        self.report()
+        environment = {**os.environ, "LANG": "xx_XX.UTF-8"}
+        for name in [name for name in environment if name.startswith("LC_") or name == "LANGUAGE"]:
+            del environment[name]
+        *settings, program, option = self.ansible
+        self.assertEqual((program, option), ("/opt/ansible-venv/bin/ansible", "--version"))
+        for command, starts in (([], False), (settings, True)):
+            result = subprocess.run([*command, shutil.which("ansible"), option], env=environment, capture_output=True)
+            self.assertEqual(result.returncode == 0, starts, result.stderr)
 
     def test_ubuntu_cluster_down_behind_its_active_wrapper_unit_names_postgresql(self):
         # Ubuntu's postgresql.service stays active while postgresql@16-main is down.

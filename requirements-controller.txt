@@ -1,15 +1,16 @@
 # Controller runtime for /opt/ansible-venv. Both installers and the manual path
-# in docs/03-controller.md install exactly this set with Python 3.12, the set
-# pip resolved in every verification install in September 2026.
+# in docs/manual-controller-ubuntu.md install exactly this set with Python 3.12.
 # ansible-core declares open ranges for its dependencies, so each one is pinned
 # here too. Change them together, then repeat docs/VALIDATION.md before publishing.
 # This ansible-core release supports the Python 3.9 supplied by EL9 targets.
-ansible-core==2.21.4
+# cryptography stays at 50: with 51, every Ansible command and Semaphore job starts with a
+# warning that DSA, which this ansible-core still imports, is deprecated.
+ansible-core==2.21.7
 cffi==2.1.1
-cryptography==50.0.1
+cryptography==50.0.2
 Jinja2==3.1.6
-MarkupSafe==3.0.3
-packaging==26.3
-pycparser==3.0
-PyYAML==6.0.3
+MarkupSafe==3.0.4
+packaging==26.4
+pycparser==3.12
+PyYAML==6.0.5
 resolvelib==1.2.1

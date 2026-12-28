@@ -24,7 +24,7 @@ flowchart LR
     L[Local playbooks: seeded installer] -->|Read when a task runs| S
     G[Reviewed Git repository: optional] -->|Fetch when a task runs| S
     A -->|SSH and sudo| U[Ubuntu 24.04 target]
-    A -->|SSH and sudo| E[AlmaLinux, Rocky Linux or RHEL 9 target]
+    A -->|SSH and sudo| E[AlmaLinux, Oracle Linux, Rocky Linux or RHEL 9 target]
 ```
 
 The controller runs on a dedicated VM. Ansible connects to the targets over
@@ -38,9 +38,10 @@ Follow the stages in order. Each one is a page with the same shape: Goal, Do,
 Check, the values to save, and what to do when a step fails.
 
 For the short way through stages 0 and 1, open [the setup page](site/README.md),
-`site/index.html`: it asks where the controller will run, which system it
-runs and who its administrator is, and lists the steps for that case with each
-command ready to copy. A new VM can then
+`site/index.html` in a clone or an unpacked ZIP of this repository. It asks
+where the controller will run, which system it runs and who its administrator
+is, and lists the steps for that case with each command ready to copy. A new
+VM can then
 [install the controller at its first boot](docs/first-boot-controller.md).
 
 ```mermaid
@@ -57,7 +58,7 @@ flowchart LR
 | Stage | Do | Where it runs | You end with |
 | --- | --- | --- | --- |
 | 0 | [Plan the lab and create the controller VM](docs/stage-0-plan.md) | Your hypervisor or cloud | One clean VM for the controller, and a private worksheet for the values the next stages produce. |
-| 1 | [Install the controller](docs/stage-1-controller.md) | The controller VM | Semaphore with 24 templates on [nine feature tabs](docs/task-tabs.md), the lab folder, and the service key that targets will trust, with a copy in your home folder. One installer for Ubuntu 24.04, one for RHEL, AlmaLinux or Rocky Linux 9.4 or later. |
+| 1 | [Install the controller](docs/stage-1-controller.md) | The controller VM | Semaphore with 29 templates on [ten feature tabs](docs/task-tabs.md), the lab folder, and the service key that targets will trust, with a copy in your home folder. One installer for Ubuntu 24.04, one for RHEL, AlmaLinux or Rocky Linux 9.4 or later. |
 | 2 | [Onboard a machine that already exists](docs/stage-2-existing-machines.md) | The controller, over SSH to the machine | One command, [`onboard-target.sh`](controller/onboard-target.sh), runs [`onboard-linux.sh`](onboard/existing/onboard-linux.sh) on the machine and adds it to the inventory. By hand, at the console or with Ansible, the script gives four lines of data for the controller instead. |
 | 3 | [Pre-deploy new VMs with cloud-init](docs/stage-3-new-vms-cloud-init.md) | The new VM, at its first boot | The same account, made by [`cloud-init.yaml`](onboard/new-vm/cloud-init.yaml) before you ever log in, optionally with its sudo password set, and the same four lines. |
 | 4 | [Add the target and run the first job](docs/stage-4-add-target-first-job.md) | The controller, then Semaphore | The target in the inventory with its verified host key, the sudo password in Semaphore through [`lab-sudo.py`](controller/lab-sudo.py), and **Ping** and **Baseline preview** green for it. |
@@ -68,11 +69,12 @@ shows every branch with the file for each step.
 
 Already have a controller? [Preview and organize the Task Templates tabs](docs/task-tabs.md#organize-an-existing-project) without a reinstall.
 
-**Want to choose Lab, Prod or All?** [Set up the inventory selector](docs/inventory-environments.md)
-once. New machines join Lab. Move one at a time with the controller menu,
-then choose an inventory when running **Ping by inventory** in Semaphore.
-The existing change jobs keep their Lab scope. This uses the installed
-Ansible and Semaphore tools and requires no additional service.
+**Want to choose Lab, Prod or All?** The [one-time setup](docs/inventory-environments.md#set-up-once)
+configures all three inventories and **Ping by inventory** in Semaphore.
+New machines join Lab. Move one at a time with the controller menu, then
+choose an inventory when running the check. Existing change jobs stay
+scoped to Lab. [Prod has its own tab](docs/inventory-environments.md#run-jobs-on-prod).
+No extra service is required.
 
 ### The short path
 
@@ -92,11 +94,14 @@ sudo python3.12 controller/lab-sudo.py
 
 Then [open Semaphore](docs/stage-1-controller.md#do-open-semaphore) and run
 **Checks → Ping**, then **Baseline → Baseline preview**. The fifth command
-needs SSH from the controller to the machine as its administrator. For **one
-new VM** instead, the last two commands become these three:
-fill the cloud-init file with the sudo password's hash; give the file to the
-VM at its creation, as Stage 3 shows for your platform; then add the VM from
-the lines its console prints, and give Semaphore the password:
+needs SSH from the controller to the machine as its administrator; if the
+machine accepts only your workstation's key, log in to the controller with
+`ssh -A` for it.
+
+For **one new VM** instead (on Azure use the command above), the last two commands become these three: fill the
+cloud-init file with the sudo password's hash; give the file to the VM at its
+creation, as Stage 3 shows for your platform; then add the VM from the lines
+its console prints, and give Semaphore the password:
 
 ```bash
 (umask 077 && bash onboard/new-vm/fill-cloud-init.sh --with-password ~/svc_ansible.pub > ~/onboard-new-vm.yaml)
@@ -134,6 +139,7 @@ A controller with one onboarded target is the starting point for the rest.
 | [Command-line Ansible lessons](docs/05-cli-lessons.md) | Preview, apply, repeat and inspect five playbooks from the terminal. |
 | [Semaphore's objects](docs/06-semaphore.md) | Understand the project, keys, inventory and templates the installer seeded, or build them by hand. |
 | [Git and VS Code](docs/07-git-and-vscode.md) | Edit, review and deliberately deliver changes. |
+| [Another team's playbooks](docs/team-playbooks.md) | Run a playbook from a repository other people maintain, on your machines: DISA's Ansible role for RHEL 9 is the worked example. |
 | [Backup, restore and rebuild](docs/10-recovery.md) | Take a recovery capture before you patch or harden anything. |
 | [Patching and daily operations](docs/08-operations.md) | Handle maintenance, reboots, drift and failures. |
 | [Optional CIS/STIG practice](docs/09-security-benchmarks.md) | Assess a vendor baseline, or a DISA SCAP benchmark file you supply, on disposable targets. The [security baseline catalog](docs/appendices/security-baselines.md) compares baselines by platform. |
@@ -142,7 +148,7 @@ A controller with one onboarded target is the starting point for the rest.
 
 **Semaphore Community features.** Each chapter was written from a live test of
 Semaphore Community 2.19.12 and says what is free, what is paid and what to
-watch for. Read 14 and 15 first; then 16, 17 and 18 as you need them.
+watch for. The installers now bring 2.19.21, a security update of the same line. Read 14 and 15 first; then 16, 17 and 18 as you need them.
 
 | Guide | Result |
 | --- | --- |
@@ -202,13 +208,14 @@ The files you run yourself, one by one:
 | [`onboard/inventory-info.sh`](onboard/inventory-info.sh) | A prepared machine, read-only | Prints its values for `add-target.sh --from-info` again. |
 | [`controller/add-target.sh`](controller/add-target.sh) | The controller | Adds a host to the lab inventory only when its scanned host key matches the fingerprint you read from its console or from the onboarding output; a repeat changes nothing. With `--from-info` it reads the lines a VM printed as data, never as commands, and checks each value. |
 | [`controller/check-inventory.py`](controller/check-inventory.py) | The controller | Checks the saved Ping template and expected host selection without logging in to targets. |
+| [`controller/setup-inventories.py`](controller/setup-inventories.py) | The controller, with `sudo` | Previews the optional Lab, Prod and All setup. Use `--apply` to configure the files, inventories and **Ping by inventory** template. |
 | [`controller/move-target.py`](controller/move-target.py) | The controller | Lists inventory membership and moves a host between Lab and Prod. Run as the inventory owner. |
 | [`controller/lab-sudo.py`](controller/lab-sudo.py) | The controller | Stores the targets' shared sudo password in Semaphore as the key **Target sudo password** and chooses it for the lab inventory; `--replace` changes it. |
-| [`controller/remove-target.sh`](controller/remove-target.sh) | The controller | Retires a target: removes its inventory line and trusted host key, keeping a backup of the inventory. Changes only the controller. |
+| [`controller/remove-target.sh`](controller/remove-target.sh) | The controller | Retires a target from Lab or Prod: removes its inventory line and trusted host key, keeping a backup of the inventory. Changes only the controller. |
 | [`controller/expose-semaphore.sh`](controller/expose-semaphore.sh) | The controller | Publishes the UI on the VM's address behind an nginx TLS proxy, or in plain HTTP, or reverts to loopback. |
 | [`controller/check-controller.py`](controller/check-controller.py) | The controller | Checks services, permissions and loopback listeners without printing credentials. |
 | [`controller/update-controller.sh`](controller/update-controller.sh) | The controller | Brings an installed controller up to this copy of the guide; plan by default. |
-| [`controller/update-runtime.sh`](controller/update-runtime.sh) | The controller | Brings an older controller's Ansible runtime and Semaphore's SSH connection reuse up to this copy of the guide; plan by default. |
+| [`controller/update-runtime.sh`](controller/update-runtime.sh) | The controller | Brings an older controller's Ansible runtime, Semaphore itself and its settings up to this copy of the guide; plan by default. When the new Semaphore does not start, it puts the earlier one back with its database, and the rest of the update stays. |
 
 The lesson and operations playbooks:
 
@@ -221,9 +228,10 @@ The lesson and operations playbooks:
 | [`playbooks/patching/patch.yml`](playbooks/patching/patch.yml) | Updates one target at a time; reboot defaults to disabled. |
 | [`playbooks/operations/report.yml`](playbooks/operations/report.yml) | Reports each host's health without sudo and changes nothing: the **Health report** template on the **Checks** tab. |
 | [`playbooks/operations/reboot.yml`](playbooks/operations/reboot.yml) | Reboots exactly one target per run after an explicit acknowledgement, and shows its boot before and after: **Reboot one target**. |
-| [`playbooks/stig/audit.yml`](playbooks/stig/audit.yml) | Scans each selected target with the OS vendor's STIG content and fetches the report, names the STIG release it measured and lists the open rules by DISA category; changes no policy. |
-| [`playbooks/stig/apply.yml`](playbooks/stig/apply.yml) | Applies the vendor's own STIG remediation to exactly one target per run after an explicit recovery-point approval, with before and after scans. Both STIG playbooks leave out the rules of an [exceptions file](docs/09-security-benchmarks.md#leave-out-rules-you-have-an-accepted-exception-for). |
-| [`playbooks/stig/`](playbooks/stig/) | `rhel/9`, `almalinux/9`, `rocky/9` and `ubuntu/24.04`, each with an `audit.yml` and `apply.yml` for that system only; the seeded Semaphore tabs use them. |
+| [`playbooks/operations/password.yml`](playbooks/operations/password.yml) | Sets one sudo password for `svc_ansible` on one target after the other and proves it there, or renews the days of the present one: **Set the sudo password** on the **Baseline** tab. It looks at every target first and changes nothing when one does not answer. |
+| [`playbooks/stig/audit.yml`](playbooks/stig/audit.yml) | Scans each selected target with the OS vendor's STIG content and fetches the report, names the STIG release it measured, counts the failing rules by the vendor's rating and says what each open rule needs next; changes no policy. |
+| [`playbooks/stig/apply.yml`](playbooks/stig/apply.yml) | Applies the vendor's own STIG remediation to exactly one target per run after an explicit recovery-point approval, with before and after scans and the record of what each fix did. It refuses before the first fix when it would lock Ansible out. Both STIG playbooks leave out the rules of an [exceptions file](docs/09-security-benchmarks.md#leave-out-rules-you-have-an-accepted-exception-for). |
+| [`playbooks/stig/`](playbooks/stig/) | `rhel/9`, `almalinux/9`, `oracle/9`, `rocky/9` and `ubuntu/24.04`, each with an `audit.yml` and `apply.yml` for that system only; the seeded Semaphore tabs use them. |
 
 All these playbooks require an explicit `--limit`. The nginx lesson owns its
 target's entire nginx configuration; use a disposable target where it cannot
@@ -264,10 +272,10 @@ steps.
 | --- | --- |
 | Native controller | Seeded installers for Ubuntu Server 24.04 LTS, amd64, and RHEL, AlmaLinux or Rocky Linux 9.4 or later, x86_64 (RHEL registered, with BaseOS and AppStream enabled); Ubuntu also has a manual path |
 | Controller Python | 3.12 in the operating system; separate Ansible virtual environment |
-| Ansible Core | 2.21.4, with every Python dependency pinned in [`requirements-controller.txt`](requirements-controller.txt) |
-| Semaphore UI | Community 2.19.12, checksum-verified native binary |
+| Ansible Core | 2.21.7, with every Python dependency pinned in [`requirements-controller.txt`](requirements-controller.txt) |
+| Semaphore UI | Community 2.19.21, checksum-verified native binary |
 | Database | PostgreSQL 16 from Ubuntu repositories or the EL9 `postgresql:16` module stream |
-| Main practice targets | Ubuntu 24.04, AlmaLinux 9 and Rocky Linux 9 |
+| Main practice targets | Ubuntu 24.04, AlmaLinux 9, Oracle Linux 9 and Rocky Linux 9 |
 | Optional vendor targets | Registered RHEL 9; Ubuntu 24.04 attached to Ubuntu Pro for the Ubuntu Security Guide |
 
 These are the tested versions, not a claim that they are the newest releases.

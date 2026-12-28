@@ -22,8 +22,10 @@ or at the console, by the bootstrap playbook, or through Azure.
 
 - **The controller from Stage 1,** with the **Ansible Automation** project the
   installer seeded. Its inventory, **Inventory file**, is the local file
-  `/opt/ansible-lab/inventories/lab.ini`, empty at first. Do not recreate the
-  project, and do not set up a Git host to run these templates.
+  `/opt/ansible-lab/inventories/lab.ini`, empty at first. After the optional
+  [three-inventory setup](inventory-environments.md), use **Lab** wherever
+  this page says **Inventory file**. New targets still join Lab. Do not
+  recreate the project or set up a Git host to run these templates.
 - **The guide's folder** on the controller, `~/ansible-semaphore-guide`: the
   copy of the guide you installed from, or the newer one you updated with. It
   is not the lab folder `/opt/ansible-lab`. `add-target.sh` runs from the
@@ -35,6 +37,18 @@ or at the console, by the bootstrap playbook, or through Azure.
   manager.
 - **A browser session to Semaphore,** as
   [Stage 1](stage-1-controller.md#do-open-semaphore) shows.
+
+## Choose an inventory name
+
+Give each machine a unique alias such as `lab-ubuntu` or `prod-web-01`.
+The alias stays with the machine when you move it. Its group determines
+which inventory selects it.
+
+The guide reserves `localhost`, `127.0.0.1`, `all`, `ungrouped`, `lab`,
+`ubuntu`, `enterprise_linux`, `prod`, `prod_ubuntu` and
+`prod_enterprise_linux` even before you enable Prod. The check ignores
+case and trailing dots, so `Prod.` is reserved too. Avoid the names of
+any additional inventory groups you create.
 
 ## Do: add the target with add-target.sh
 
@@ -63,12 +77,17 @@ Ctrl-D cancels without changing anything. Success looks like this:
 
 ```text
 Using name=lab-alma address=alma.example.test group=enterprise_linux fingerprint=SHA256:...
+Checked the inventory only: the installer's admin password does not log in to Semaphore, as after the change in Stage 1.
+To check the saved Ping template too, with your own login: sudo python3.12 -I controller/check-inventory.py --preflight
+Ping selects 1 of 1 lab hosts. No connections made.
+lab-alma: selected
 Added lab-alma (alma.example.test) to /opt/ansible-lab/inventories/lab.ini under [enterprise_linux] and trusted its verified host key.
 Next: run the Ping template, which covers every host in the lab group. If lab-alma fails with Permission denied (publickey),
 svc_ansible on lab-alma lacks the key 'sudo cat /etc/semaphore/svc_ansible.pub' shows; if sudo asks for a
 password, give Semaphore the targets' sudo password: sudo python3.12 controller/lab-sudo.py
 ```
 
+The two lines about the admin password are normal once you have changed it.
 Running it again with the same lines changes nothing and says
 `Already present: ...`. Paste one target's lines per run.
 
@@ -96,9 +115,9 @@ sudo bash controller/add-target.sh --name lab-alma --address alma.example.test \
 
 Use the explicit form yourself when you read the values at the console, for
 example a fingerprint from `sudo ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub`:
-`--group` is `ubuntu` for Ubuntu and `enterprise_linux` for AlmaLinux, Rocky
-Linux and RHEL. Use the RSA host key's fingerprint, as every onboarding file
-prints it: a vendor STIG switches Enterprise Linux to a FIPS crypto policy under
+`--group` is `ubuntu` for Ubuntu and `enterprise_linux` for AlmaLinux, Oracle
+Linux, Rocky Linux and RHEL. Use the RSA host key's fingerprint, as every onboarding
+file prints it: a vendor STIG switches Enterprise Linux to a FIPS crypto policy under
 which the target stops offering its Ed25519 host key, and a controller that
 pinned only that key would then refuse to connect.
 
@@ -117,8 +136,10 @@ checks each one as it checks its options; it refuses `localhost`, a group name
 such as `lab`, `ubuntu` or `enterprise_linux`, a name the inventory lists with
 another address or group, an address it lists under another name, and a group
 with no section in the inventory. It then scans the address with
-`ssh-keyscan` and keeps only the key whose fingerprint matches. As the lab
-folder's owner, it checks a private copy of `lab.ini` with the proposed line
+`ssh-keyscan` and keeps only the key whose fingerprint matches. It refuses a
+key that another machine in Lab or Prod has already: that is the same machine at
+another address, or a clone of it. As the lab folder's owner, it checks a private
+copy of `lab.ini` with the proposed line
 `NAME ansible_host=ADDRESS`. Ansible must parse the file and select the name
 with `--limit lab`, even on a repeat run. The helper checks for old connection settings,
 stages both files, publishes verified trust first and replaces the inventory
@@ -189,8 +210,9 @@ explains, with
 `sudo --preserve-env=SEMAPHORE_API_TOKEN python3.12 controller/lab-sudo.py`.
 
 Running it again changes nothing and says that **Inventory file** already
-uses **Target sudo password**. To change the password later, after you changed it on
-every target, store the new one in the same key:
+uses **Target sudo password**. To change the password later, run the job
+[**Set the sudo password**](08-operations.md#set-or-renew-the-sudo-password) first,
+which sets it on every target. Then store the new one in the same key:
 
 ```bash
 sudo python3.12 controller/lab-sudo.py --replace
@@ -223,6 +245,12 @@ anew with an empty Username. One inventory holds one sudo credential, which
 is why this way needs the shared password. You do this once; targets you add
 later with the same password need nothing more here.
 
+**One password for Lab and another for Prod.** Each inventory in Semaphore has
+its own **Sudo Credentials**. Make a second key with a name of its own, of the
+type **Login with password** and with an empty **Username**, and choose it in the
+Prod inventory of [Lab, Prod and All](inventory-environments.md). Where both use
+one password, choose **Target sudo password** there too.
+
 **A different sudo password per target.** Store each target's password as an
 encrypted host variable in the lab folder, as the lab folder's owner, your
 administrator account by default:
@@ -247,7 +275,10 @@ variables for every play. Encrypted files are still secrets. The lab folder's
 folder installed before that file existed, see
 [moving the lab folder to Git](appendices/git-migration.md). Templates that a
 later [controller update](controller-update.md) adds get the same vault
-password when all your seeded templates share it.
+password when all your seeded templates share it. The job **Set the sudo password**
+does not serve these machines, and refuses them. [Lab, Prod and
+All](inventory-environments.md) work with these files too: the script that moves
+machines cannot read them, so it names them and checks everything else.
 
 The service reads the lab folder through the `semaphore` group, which your
 account is deliberately not a member of, because that group can also read the
@@ -308,12 +339,11 @@ commit is needed for a new job to read the installed file.
 ## Do: run Ping and Baseline preview
 
 **Where: Semaphore, Task Templates in the Ansible Automation project.** Start a
-template with its run (▶) button, then **Run** in the dialog. Both templates
-run on every host in the `lab` group, the new one included.
+template with its run (▶) button, then **Run** in the dialog.
 
 1. Run **Checks → Ping**. [Older layouts](task-tabs.md) also list it under **All**.
-   It needs no sudo, so it works before the previous step. Each
-   host reports what answered:
+   It runs on every host in the `lab` group, the new one included, and needs no sudo,
+   so it works before the previous step. Each host reports what answered:
 
    ```text
    "msg": "lab-alma (alma.example.test) runs AlmaLinux 9.6. Ansible ping proves SSH and Python, not ICMP or sudo."
@@ -321,12 +351,14 @@ run on every host in the `lab` group, the new one included.
 
    The recap shows `failed=0` and `unreachable=0` for every host. The task log
    has no Git clone step, and its paths are under `/opt/ansible-lab`.
-2. Run **Baseline → Baseline preview**. It runs in check mode with diff, so it changes
-   nothing. Read every predicted change: a banner in `/etc/motd`, and the time
-   service `chrony`. On a first run it also says
-   `CHECK MODE: chrony is not installed yet`, because a preview cannot start a
-   service whose package is not installed yet. The recap shows `failed=0`.
-   Success here proves the sudo password.
+2. Run **Baseline → Baseline preview**. On a lab that has machines already, run it
+   for the new one alone, because any machine that is off would stop it: click `lab`
+   under **Limit** and change it to the new name, for the preview and for the apply.
+   The preview runs in check mode with diff, so it changes nothing. Read every
+   predicted change: a banner in `/etc/motd`, and the time service `chrony`. On a
+   first run it also says `CHECK MODE: chrony is not installed yet`, because a
+   preview cannot start a service whose package is not installed yet. The recap
+   shows `failed=0`. Success here proves the sudo password.
 
 **Return to Checks.** Run **Health report**, the next thing to run on
 a new target and at the start of any later session. It reads each host in
@@ -336,11 +368,12 @@ a new target and at the start of any later session. It reads each host in
 ok: [lab-alma] => {
     "msg": [
         "lab-alma: AlmaLinux 9.8, kernel 5.14.0-687.61.1.el9_8.x86_64, up 0 d 1 h 12 min",
-        "Root file system: 9% used, 36211 MiB free of 40140 MiB. Memory: 21% used, 2296 MiB available of 2916 MiB.",
+        "File system /: 9% used, 36211 MiB free of 40140 MiB. Memory: 21% used, 2296 MiB available of 2916 MiB.",
         "Failed systemd units: 0",
         "Reboot pending: no",
         "Time: synchronized",
-        "Pending package updates: none"
+        "Pending package updates: none (package data 0 d 5 h old)",
+        "Password of svc_ansible: never expires"
     ]
 }
 ...
@@ -370,7 +403,9 @@ full qualification, including a deliberate drift repair.
 **Ping** and **Health report** continue on the other hosts when one fails.
 The job still fails, and the recap identifies the affected host. Baseline
 and patching stop on a failure. Fix or retire the broken target before
-continuing.
+continuing, or leave it out for now: in the Run dialog, add `!NAME` beside `lab`
+under **Limit**, for the preview and for the apply, and for the Health report.
+**Ping** always runs on the whole group.
 
 ## Do: rebuild or retire a target
 
@@ -379,11 +414,13 @@ folder.**
 
 **To retire a target, or give its address to another VM,** remove it with
 [`controller/remove-target.sh`](../controller/remove-target.sh), the inverse
-of `add-target.sh`:
+of `add-target.sh`. It finds the machine in Lab or in Prod. The second line removes
+the old host key from your own account too, from which the one command logs in:
 
 ```bash
 cd ~/ansible-semaphore-guide
 sudo bash controller/remove-target.sh --name lab-alma
+ssh-keygen -R alma.example.test
 ```
 
 ```text
@@ -391,16 +428,17 @@ Removed lab-alma ansible_host=alma.example.test from /opt/ansible-lab/inventorie
 Removed 1 trusted host key line(s) for alma.example.test from /etc/semaphore/known_hosts:
   SHA256:... (RSA)
 Only the controller changed: lab-alma itself still has the svc_ansible account, its authorized keys, its sudo rule and its SSH drop-in.
+If another machine gets alma.example.test, forget the old key in your own account as well, without sudo: ssh-keygen -R alma.example.test
 ```
 
 It removes the line `NAME ansible_host=ADDRESS` that `add-target.sh` wrote,
 keeps the inventory as it was beside it, as
-`lab.ini.before-remove-NAME.YYYYmmddTHHMMSS.bak`, and removes every line that
-the service's known-hosts file holds for that address, plain or hashed. Both
-files keep their owner, group and mode, so the service can still read them;
-what changes in the lab folder is done as that folder's owner, never as root.
-A `host_vars` file for the name stays, and the last lines name it, because a
-later host of that name would get its variables. It
+`lab.ini.before-remove-NAME.YYYYmmddTHHMMSS.bak` or the same with `prod.ini`,
+and removes every line that the service's known-hosts file holds for that
+address, plain or hashed. Both files keep their owner, group and mode, so the
+service can still read them; what changes in the lab folder is done as that
+folder's owner, never as root. A `host_vars` file for the name stays, and the last
+lines name it, because a later host of that name would get its variables. It
 keeps the host key when you pass `--keep-key`, or when another inventory host
 uses the same address. A name that is not in the inventory changes nothing and
 says `NAME is not in FILE; nothing changed.`, so running it again is safe. It
@@ -411,7 +449,7 @@ for editing by hand. `--lab-dir DIR` and `--known-hosts FILE` name other files
 than `/opt/ansible-lab` and `/etc/semaphore/known_hosts`.
 
 By hand, it does what these commands do, the first two as the lab folder's
-owner:
+owner, and with `prod.ini` for a machine in Prod:
 
 ```bash
 cp /opt/ansible-lab/inventories/lab.ini ~/lab.ini.before-retire
@@ -468,8 +506,12 @@ changed, forget the old key in both places, then onboard the machine again:
 ```bash
 ssh-keygen -R alma.example.test
 sudo bash controller/remove-target.sh --name lab-alma
-bash controller/onboard-target.sh ADMIN@alma.example.test
+bash controller/onboard-target.sh ADMIN@alma.example.test --name lab-alma
 ```
+
+Give the name it had. Without `--name` it gets its host name, and Limits, schedules
+and variables with the old name no longer find it. A machine that was in Prod is in
+Lab now: [move it back](inventory-environments.md#move-one-machine).
 
 The last command asks SSH's host-key question again: compare with the console
 as [Stage 2](stage-2-existing-machines.md#do-onboard-it-in-one-command-from-the-controller)
@@ -497,9 +539,11 @@ authorized keys with it, and adds the target again. Type the same shared
 password when it asks, or pass `--keep-password` to keep each account's
 password. Then
 [give Semaphore the sudo password](#do-give-semaphore-the-sudo-password)
-again with `lab-sudo.py`. The script and the playbook of Stage 2 also replace
-the authorized keys with exactly the ones you give them, when you onboard by
-hand.
+again with `lab-sudo.py`. The new controller has every machine in Lab: when some
+were in Prod, [set up Prod](inventory-environments.md#set-up-once) again and move
+them there before you run a job that changes machines. The script and the
+playbook of Stage 2 also replace the authorized keys with exactly the ones you
+give them, when you onboard by hand.
 
 ## Check
 
@@ -513,7 +557,7 @@ cd ~/ansible-semaphore-guide
 sudo python3.12 controller/check-controller.py
 ```
 
-The readiness report ends with `"passed": true`. In Semaphore, the **Inventory file** shows **Target sudo password** as its **Sudo Credentials**, or every
+The readiness report starts with `"passed": true`. In Semaphore, the **Inventory file** shows **Target sudo password** as its **Sudo Credentials**, or every
 template lists **Lab vault password** under **Vaults**. **Ping** and
 **Baseline preview** succeed for the new host, and Ping names its
 distribution. The target is onboarded.
@@ -531,15 +575,19 @@ distribution. The target is onboarded.
 | Symptom | Likely cause | Next step |
 | --- | --- | --- |
 | `add-target.sh` refuses the pasted lines | A line is missing because the VM could not read its value, or its hostname is one the inventory reserves; a line appears twice; a value is also given as an option; a value is not a plain name, address or fingerprint; or the name is `localhost`, `all`, `ungrouped` or an inventory group's, such as `lab`, `ubuntu` or `enterprise_linux` | Nothing changed. Give the value `add-target.sh` says is missing with the option it names (`--name`, `--address` or `--fingerprint`). For a refused name, paste the lines again without the `name=` line and add `--name NAME`, as its message says. Paste one VM's lines at a time, and read a refused value again at the VM's console, or with [`inventory-info.sh`](stage-2-existing-machines.md#do-read-a-prepared-vms-values-again). |
-| `add-target.sh` says `No SSH host key received from ADDRESS` | The controller cannot reach the VM's SSH port at that address | Nothing changed. Check the address, that the VM is running and its SSH service active, and every firewall between them: `firewalld` or `ufw` on the VM, the hypervisor's firewall, such as Proxmox's, a VLAN or routing rule, or a cloud security group, such as the Azure targets' group, which admits SSH only from `azure_target_ssh_source`. From the controller, `ssh-keyscan -t rsa ADDRESS` should print the VM's key. |
+| `add-target.sh` says `No SSH host key received from ADDRESS` | The controller cannot reach port 22 of the VM at that address | Nothing changed. Check the address, that the VM is running and its SSH service active on port 22, the only one the controller uses, and every firewall between them: `firewalld` or `ufw` on the VM, the hypervisor's firewall, such as Proxmox's, a VLAN or routing rule, or a cloud security group, such as the Azure targets' group, which admits SSH only from `azure_target_ssh_source`. From the controller, `ssh-keyscan -t rsa ADDRESS` should print the VM's key. |
 | `add-target.sh` says `No scanned key matched` | The fingerprint is from another VM, was mistyped, or the VM was rebuilt | Read the fingerprint again at the VM's console; never take it from the scan. |
 | `add-target.sh` says `Known-hosts already contains a different key` | The address belonged to an earlier VM | Verify why, then follow the commands it prints to remove the old key. |
+| `add-target.sh` says `NAME is already the inventory name of ADDRESS` | Another machine with the same hostname, such as a clone, or an earlier VM of that name | Nothing changed. When both machines exist, give this one a name of its own: run the one command for it alone with `--name NAME`, or paste the lines again without the `name=` line and add `--name NAME`. When the other one is gone, remove it as in the next row. |
 | `add-target.sh` says `Inventory already lists ADDRESS as NAME`, `Inventory already contains NAME with other settings`, or that the inventory lists the name under another group | The inventory line is from an earlier VM, or from this VM before its address or system changed | Nothing changed. Check which VM the line describes. When that VM is gone, remove its line and its old key with `sudo bash controller/remove-target.sh --name NAME`, as [rebuild or retire a target](#do-rebuild-or-retire-a-target) shows, then run `add-target.sh` again. A machine that is in the inventory under an earlier name is not an error when the name came from the machine, the group is the same and its key is the trusted one: `add-target.sh --from-info` then says `Already present as NAME` and changes nothing. |
+| `add-target.sh` says `ADDRESS answers with the SSH host key of NAME (...), which is in Lab`, or `in Prod` | The same machine under another address or name, or a clone that still has the host keys of the machine it was copied from | Nothing changed on the controller. The same machine keeps the entry it has: onboard it at the address in that message. A password you typed for it in this run is set there already. For a clone, the message has the two commands that give it keys of its own; then onboard it again, because its fingerprint is new. |
+| `NAME (ADDRESS) is in Prod.` from `onboard-target.sh` or `add-target.sh` | Machines join through Lab only | Nothing changed on the controller. When that machine is gone, or a new one replaces it, retire it with the first command shown and repeat the step. When it is the same machine, move it to Lab with the second one, repeat the step and move it back, as [the runbooks](runbooks.md) start with. |
 | `add-target.sh` says `Missing inventory or known-hosts file` | Another lab folder than `/opt/ansible-lab`, or the controller was not made by the installer | Add `--lab-dir DIR`; on a controller set up by hand, follow [manual access](manual-access.md) instead. |
 | Ping fails with `Host key verification failed`, or `add-target.sh` says `NAME (ADDRESS) is in ..., but known-hosts holds a different key` | The VM was rebuilt or restored at the same address and has new host keys | After verifying at the console why the key changed, follow [rebuild or retire a target](#do-rebuild-or-retire-a-target): `remove-target.sh`, then onboard it again. Or read its lines again, with `inventory-info.sh` or by preparing it again, run `add-target.sh --from-info` with them, run the two commands it prints, then run it once more: it trusts the new key and keeps the inventory line. |
 | Ping fails with `Permission denied (publickey)` | `svc_ansible` lacks the service key, the controller was reinstalled with a new key, or an `AllowUsers`/`AllowGroups` rule leaves the account out | Compare `sudo ssh-keygen -lf /home/svc_ansible/.ssh/authorized_keys` on the VM with `sudo ssh-keygen -lf /etc/semaphore/svc_ansible.pub` on the controller; run [Stage 2's one command](stage-2-existing-machines.md#do-onboard-it-in-one-command-from-the-controller) again, which gives the account the controller's current key. |
+| A job fails with `Your password has expired` or `Password change required but no TTY available` | A STIG limits how long a password lasts, and SSH refuses the account's key as well once it has expired | Run [Stage 2's one command](stage-2-existing-machines.md#do-onboard-it-in-one-command-from-the-controller) again and type the same password, or follow [the runbook](runbooks.md#every-job-on-a-hardened-machine-fails-the-password-has-expired) when the administrator has no `sudo` there any more. |
 | A later target is missing, or the helper says `Ping would skip` | Inventory file, group membership and template limit | [Compare the graph and selected hosts](#check-which-hosts-ping-selects). |
-| Baseline stops when one host fails | Baseline stops the other hosts too | Run Ping to check each machine, then fix or retire the failed one. |
+| Baseline stops when one host fails | Baseline stops the other hosts too | Run Ping to check each machine, then fix or retire the failed one. Until then, the Limit `lab,!NAME` leaves it out. |
 | Baseline preview says `Missing sudo password` | Semaphore has no sudo password for the inventory | [Give Semaphore the sudo password](#do-give-semaphore-the-sudo-password): `sudo python3.12 controller/lab-sudo.py`. |
 | A task fails with `Destination /etc not writable`, or similar only when something must change | **Target sudo password** has a Username | `sudo python3.12 controller/lab-sudo.py --replace` stores the password anew with an empty Username. |
 | `Incorrect sudo password`, or the account is locked after several tries | Semaphore's password differs from the VM's, for example one shared credential for targets whose passwords differ; after a vendor STIG, `faillock` locks the account after three failures | Reset the lock at the VM's console as its administrator with `sudo faillock --user svc_ansible --reset`, or through Azure Run Command, before the next run. Then make the two agree: `sudo python3.12 controller/lab-sudo.py --replace` with the targets' password, or give each target its own with Vault. [The runbooks](runbooks.md#svc_ansible-is-locked-out-after-hardening) have the sequence. |

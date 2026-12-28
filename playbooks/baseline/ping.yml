@@ -1,15 +1,18 @@
 ---
 - name: Prove SSH, Python, and target identity
-  hosts: lab
+  hosts: "{{ ping_group }}"
   gather_facts: false
+  vars:
+    # Lab, unless the run reads an inventory that holds only Prod, inventories/prod.ini.
+    ping_group: "{{ 'prod' if 'prod' in groups and 'lab' not in groups else 'lab' }}"
   # Finish this read-only diagnostic on every reachable host. Failures still fail the job.
   pre_tasks:
     - name: Show how many inventory hosts this run selected before connecting
       ansible.builtin.debug:
         msg: >-
-          Ping selected {{ ansible_play_hosts_all | length }} of {{ groups['lab'] | length }}
-          lab hosts. {{ groups['all'] | difference(groups['lab']) | length }} outside lab.
-          Check the template Limit and [lab:children] if a host is missing.
+          Ping selected {{ ansible_play_hosts_all | length }} of {{ groups[ping_group] | length }}
+          {{ ping_group }} hosts. {{ groups['all'] | difference(groups[ping_group]) | length }} outside {{ ping_group }}.
+          Check the template Limit and [{{ ping_group }}:children] if a host is missing.
       when: inventory_hostname == ansible_play_hosts_all[0]
       tags: always
 

@@ -36,6 +36,10 @@ MANIFEST = ".guide-files.json"
 SEED_MESSAGE = "^Seed the local lab folder from the guide$"
 FALLBACK_IDENTITY = ["-c", "user.name=ansible-guide", "-c", "user.email=ansible-guide@example.test"]
 DECISIONS = ("add", "update", "remove", "yours", "removed by you", "conflict", "current")
+# Python makes this folder at the first run. Made by an administrator whose umask is 077, as
+# on a system hardened to the DISA STIG, it is closed to the service, and Ansible then ends
+# every job, because it cannot list a folder below its plugins. Made beforehand, it stays open.
+BYTECODE_FOLDER = "playbooks/callback_plugins/__pycache__"
 
 
 def moved_files():
@@ -191,7 +195,9 @@ class LabFolder:
                 raise
             except OSError as error:
                 os.close(fd)
-                raise Unsafe(f"{'/'.join(parts)} is a link or a file where a folder belongs") from error
+                cause = ("is a link or a file where a folder belongs" if error.errno in (errno.ENOTDIR, errno.ELOOP)
+                         else f"cannot be opened or made: {error.strerror}")
+                raise Unsafe(f"{'/'.join(parts)} {cause}") from error
             except BaseException:
                 os.close(fd)
                 raise
@@ -223,12 +229,14 @@ class LabFolder:
             os.close(fd)
 
     def folder_state(self, relative):
-        """'folder', 'missing', or Unsafe."""
+        """'folder', 'missing', 'closed' where the service may not list it, or Unsafe."""
         fd = self._walk(relative.split("/"))
         if fd is None:
             return "missing"
+        info = os.fstat(fd)
         os.close(fd)
-        return "folder"
+        granted = info.st_mode >> 3 if info.st_gid == self.gid else info.st_mode
+        return "folder" if granted & 0o5 == 0o5 else "closed"
 
     def write(self, relative, data, expected):
         """Replace one file atomically if it still has the expected hash (None: absent)."""
@@ -314,6 +322,15 @@ class LabFolder:
     def make_folder(self, relative):
         fd = self._walk(relative.split("/"), create=True)
         os.close(fd)
+
+    def open_folder(self, relative):
+        """Create a folder, or give one that exists the owner, group and mode the installer gives."""
+        fd = self._walk(relative.split("/"), create=True)
+        try:
+            os.fchown(fd, self.uid, self.gid)
+            os.fchmod(fd, 0o2750)
+        finally:
+            os.close(fd)
 
     def git(self, *arguments, check=True):
         if not self.same_folder():
@@ -530,6 +547,10 @@ READINESS_HINTS = {
     "service_can_read_known_hosts": (
         "the semaphore account cannot read /etc/semaphore/known_hosts. Fix it with: "
         "sudo chown root:semaphore /etc/semaphore/known_hosts; sudo chmod 0640 /etc/semaphore/known_hosts"),
+    "service_can_read_playbooks": (
+        "the semaphore account cannot read something below the lab folder's playbooks/, so jobs that need it fail. "
+        f"The update opens {BYTECODE_FOLDER} again; for anything else, "
+        "sudo python3.12 controller/check-controller.py names it and prints the commands that fix it"),
     # A stopped service is not an exposure problem; these come before the port prefix rule.
     "semaphore_is_active": (
         "Semaphore is not running. Find out why with: sudo systemctl status semaphore --no-pager; "
@@ -586,7 +607,9 @@ def content_folders(seeder):
 
 
 def show(title, items):
-    print(f"  {title}: {len(items)}")
+    """A heading with its lines. Nothing to do is no line, so that what there is stands out."""
+    if items:
+        print(f"  {title}: {len(items)}")
     for item in items:
         print(f"    {item}")
 
@@ -628,8 +651,13 @@ def main():
     if not root.is_dir():
         raise SystemExit(f"No lab folder at {root}; pass the --lab-dir the installer used.")
     if run_check(["systemctl", "is-active", "--quiet", "semaphore"]).returncode != 0:
-        raise SystemExit("semaphore.service is not running; start it first.")
-    owner = pwd.getpwuid(os.stat(root).st_uid)
+        raise SystemExit("semaphore.service is not running; nothing was changed. Start it first: "
+                         "sudo systemctl start semaphore")
+    try:
+        owner = pwd.getpwuid(os.stat(root).st_uid)
+    except KeyError:
+        raise SystemExit(f"The account that owned {root} no longer exists. Give the folder to an administrator, then run "
+                         f"this again: sudo chown -Rh ADMIN {root}") from None
     if owner.pw_uid == 0:
         raise SystemExit(f"{root} belongs to root; the installer gives it to an administrator.")
     try:
@@ -654,6 +682,11 @@ def main():
         except Unsafe as error:
             if folder != "content":  # lab_plan reports that one
                 problems.append(str(error))
+    bytecode = "folder"
+    try:
+        bytecode = lab.folder_state(BYTECODE_FOLDER)
+    except Unsafe as error:
+        problems.append(str(error))
     identity = commit_identity(lab)
     if identity is None:
         problems.append(f"Git has no usable author identity for {owner.pw_name}; set user.name and user.email")
@@ -676,6 +709,10 @@ def main():
     print(f"  Guide files already current: {len(plan['current'])}")
     if new_folders:
         print(f"  Folders for SCAP files you supply, to create: {', '.join(f + '/' for f in new_folders)}")
+    if bytecode == "missing":
+        print(f"  Folder that Python fills at the first run, to create so that the service can open it: {BYTECODE_FOLDER}/")
+    elif bytecode == "closed":
+        print(f"  Folder that the service cannot open, which ends every job, to repair: {BYTECODE_FOLDER}/")
     if source:
         print(f"  The guide's earlier versions come from {source}.")
     else:
@@ -687,8 +724,7 @@ def main():
         raise SystemExit("Nothing was changed. Resolve the problems above and run again.")
     readiness_before = failing_readiness()
     if readiness_before:
-        print(f"Readiness before the update: {len(readiness_before)} check(s) fail already. "
-              "The update does not change them; fix them separately:")
+        print(f"Readiness before the update: {len(readiness_before)} check(s) fail already, each with its fix:")
         show_readiness(readiness_before)
     else:
         print("Readiness before the update: every check passes.")
@@ -713,6 +749,8 @@ def main():
     show("Templates to put on their tab", [t["name"] for t in semaphore_plan["tabs"]])
     show("Templates to move to their feature's tab",
          [f"{move['name']} -> {move['to']}" for move in semaphore_plan["moves"]])
+    show("Templates whose Run dialog gets a Limit (you have not changed their Ansible options)",
+         seeder.limit_changes(semaphore_plan))
     show("Templates to point at their playbook's new path, after the files are updated",
          [f"{item['name']}: {item['from']} -> {item['to']}" for item in semaphore_plan["repoint"]])
     show("Templates of yours that name a playbook's earlier path (it works for this release; name the new path "
@@ -735,7 +773,7 @@ def main():
     if semaphore_plan["duplicates"]:
         show("Seeded template names used more than once, left as they are", semaphore_plan["duplicates"])
     for item in semaphore_plan["ambiguous"]:
-        print(f"  Problem: several objects are named {item}")
+        print(f"  Problem: there is more than one {item}")
     for item in semaphore_plan["taken"]:
         print(f"  Problem: there already is a {item}; rename or remove yours")
     if not args.apply:
@@ -743,16 +781,17 @@ def main():
         if count:
             print(f"Plan only. Resolve the {count} problem(s) above before you run it with --apply.")
             return 1
-        changes = (plan["add"] or plan["update"] or plan["remove"] or new_folders
+        changes = (plan["add"] or plan["update"] or plan["remove"] or new_folders or bytecode != "folder"
                    or any(semaphore_plan[key] for key in ("renames", "positions", "environments", "views",
-                                                          "templates", "tabs", "moves", "repoint"))
+                                                          "templates", "tabs", "moves", "limits", "repoint"))
                    or (args.remove_replaced and replaced)
                    or seeder.seeded_marker() not in (None, seeder.MARKER))
         print("Plan only. Run again with --apply to make these changes." if changes else
               "Plan only. There is nothing to change.")
         return 0
     if semaphore_plan["ambiguous"] or semaphore_plan["taken"]:
-        raise SystemExit("Nothing was changed. Rename or remove the duplicates, then run again.")
+        raise SystemExit("Nothing was changed. Rename or remove the duplicates, or give an extra inventory another "
+                         "path, then run again.")
 
     seeder.apply_update(client, found, semaphore_plan, seeder.BACKUP_DIR)
 
@@ -766,6 +805,8 @@ def main():
     try:
         for folder in content_folders(seeder):
             lab.make_folder(folder)
+        if bytecode != "folder":
+            lab.open_folder(BYTECODE_FOLDER)
     except Unsafe as error:
         raise SystemExit(f"{error}; the files were written but not committed. Fix that folder, then run "
                          "the update again.") from None
@@ -776,7 +817,8 @@ def main():
         if run_check(["runuser", "-u", "semaphore", "--", "test", "-r", str(root / relative)]).returncode:
             raise SystemExit(f"The semaphore account cannot read {root / relative}.")
     if changed:
-        lab.git("add", "--", *changed)
+        # Forced, because a .gitignore of your own can cover a guide file: *password* hides password.yml.
+        lab.git("add", "--force", "--", *changed)
         result = lab.git(*identity, "commit", "-q", "-m", f"Update the guide's files to {version}", "--",
                          *changed, check=False)
         if result.returncode != 0:
@@ -805,8 +847,11 @@ def main():
         print(f"Updated to {version}. These readiness checks failed before the update too; the update did "
               "not cause them:")
         show_readiness(names)
-        return 0
-    print(f"Updated to {version}. The readiness check passed.")
+    else:
+        print(f"Updated to {version}. The readiness check passed.")
+    # Once more, because these are for you to do and everything since the plan stands between.
+    for note in semaphore_plan["notes"]:
+        print(f"Note: {note}")
     return 0
 
 

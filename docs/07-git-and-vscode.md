@@ -14,6 +14,9 @@ that folder, follow
 [the seeded project's Git migration](appendices/git-migration.md)
 for the private-file and history checks and the Semaphore repository change.
 
+To run a playbook that somebody else maintains in their repository, leave it
+there: [Run a playbook another team maintains](team-playbooks.md).
+
 ## Do: create your own working copy
 
 Fork this repository or copy it into a repository you own. Use a private

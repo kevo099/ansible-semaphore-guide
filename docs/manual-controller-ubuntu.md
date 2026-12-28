@@ -24,7 +24,7 @@ are pinned to the tested versions.
 
 The installer runs these six steps, then goes further: it creates the
 service key `/etc/semaphore/svc_ansible`, the lab folder `/opt/ansible-lab`
-and the seeded **Ansible Automation** project with its 24 task templates. This
+and the seeded **Ansible Automation** project with its task templates. This
 page stops after the application is running. On this path you create your own
 automation key and prepare the targets in [SSH and sudo by
 hand](manual-access.md), then build the Semaphore project yourself in
@@ -86,13 +86,13 @@ sudo chmod -R go+rX /opt/ansible-venv
 /opt/ansible-venv/bin/ansible --version
 ```
 
-The virtual environment receives ansible-core 2.21.4 with every Python
+The virtual environment receives ansible-core 2.21.7 with every Python
 dependency pinned in
-[`requirements-controller.txt`](../requirements-controller.txt), the set that
-the September 2026 verification installed. Python 3.12 and PostgreSQL 16 come
+[`requirements-controller.txt`](../requirements-controller.txt), the same set
+that the installers use. Python 3.12 and PostgreSQL 16 come
 from Ubuntu's repositories and follow its updates.
 
-**Check:** the Ansible output reports core 2.21.4, jinja 3.1.6 and Python 3.12
+**Check:** the Ansible output reports core 2.21.7, jinja 3.1.6 and Python 3.12
 from the virtual environment. The OS's default Python remains available for its
 own utilities.
 
@@ -190,9 +190,9 @@ mkdir -p ~/.cache/ansible-semaphore-guide
 chmod 700 ~/.cache/ansible-semaphore-guide
 curl --fail --location --retry 3 \
   --output ~/.cache/ansible-semaphore-guide/semaphore.tar.gz \
-  https://github.com/semaphoreui/semaphore/releases/download/v2.19.12/semaphore_community_2.19.12_linux_amd64.tar.gz
+  https://github.com/semaphoreui/semaphore/releases/download/v2.19.21/semaphore_community_2.19.21_linux_amd64.tar.gz
 printf '%s  %s\n' \
-  2576f8a473c5e91bd0d7833976111c56f0ad43720210f9ca437037d10acd97cc \
+  d3abfe1df1b80efebae08a53da71c337957884f933d42071fde5cd98f07f7b7d \
   "$HOME/.cache/ansible-semaphore-guide/semaphore.tar.gz" | sha256sum --check
 tar -xzf ~/.cache/ansible-semaphore-guide/semaphore.tar.gz \
   -C ~/.cache/ansible-semaphore-guide semaphore
@@ -200,10 +200,10 @@ sudo install -m 0755 ~/.cache/ansible-semaphore-guide/semaphore /usr/local/bin/s
 /usr/local/bin/semaphore version
 ```
 
-**Check:** the checksum reports `OK` and the installed binary reports 2.19.12.
+**Check:** the checksum reports `OK` and the installed binary reports 2.19.21.
 If the checksum differs, stop and inspect the download/release; do not replace
 the expected checksum merely to make the command pass. The pin corresponds to
-the [official Community release](https://github.com/semaphoreui/semaphore/releases/tag/v2.19.12).
+the [official Community release](https://github.com/semaphoreui/semaphore/releases/tag/v2.19.21).
 
 ## Manual step 6: initialize and start the application
 
@@ -234,7 +234,7 @@ Remote target privilege escalation is configured separately.
 ```bash
 sudo python3 controller/check-controller.py
 sudo systemctl status semaphore postgresql@16-main --no-pager
-curl --fail http://127.0.0.1:3000/api/ping
+curl --noproxy '*' --fail http://127.0.0.1:3000/api/ping
 ```
 
 Expect `"passed": true`, active services and `pong`. This proves application

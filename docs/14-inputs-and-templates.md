@@ -13,11 +13,16 @@ small survey, and check which launch controls the template actually permits.
 | Tested with | ansible-core 2.21.4; RHEL 9.8 controller and Ubuntu 24.04 inventory target |
 | UI or API path | **Variable Groups**, **Task Templates**; API `environment`, `templates`, `tasks` under a project |
 | Evidence | [Inputs and templates](validation/2026-09-community.md#inputs-and-templates); [other task apps](validation/2026-09-community.md#other-task-apps) |
-| Known limits | Survey validation is in the UI; values can execute Jinja; printed secrets are not masked; disabled overrides can be silently ignored. |
+| Known limits | Values can execute Jinja; printed secrets are not masked; disabled overrides can be silently ignored. |
 
 The campaign launched tasks through the API, including requests shaped like
 the Run dialog. UI labels and validation rules below come from the pinned
 2.19.12 source; this is not a claim of a complete browser walkthrough.
+
+The guide now installs 2.19.21. One thing in this chapter changed since: from
+2.19.19 on, Semaphore itself also checks the survey answers of a launch, in
+[`db/Task_survey.go`](https://github.com/semaphoreui/semaphore/blob/v2.19.21/db/Task_survey.go).
+The places below say what that means.
 
 Prerequisites: finish [chapter 6](06-semaphore.md) and keep its working
 inventory and credentials. This exercise creates two variable groups and one
@@ -161,6 +166,14 @@ survey environment target (`target: "env"`) replaces `DEMO_MODE` in the process
 environment and removes it from the extra-variable set. Secret survey fields
 can also use that target. Other target names were rejected with HTTP 400.
 
+**Pass a secret as an environment variable.** As an extra variable it is in the
+process list while the task runs, and Ansible evaluates braces in it, as the next
+paragraph describes. The seeded job **Set the sudo password** is an example: both
+of its fields are Secret with that target.
+[Its playbook](../playbooks/operations/password.yml) reads them with
+`lookup('ansible.builtin.env', 'NEW_SUDO_PASSWORD')`, and every task that touches
+them has `no_log: true`.
+
 **Survey values passed as Extra variable are evaluated as Jinja templates by
 Ansible.** A value such as `{{ lookup(...) }}` can execute when used. The
 campaign's harmless arithmetic-and-lookup probe executed as the service user.
@@ -169,7 +182,7 @@ values after evaluation; they cannot prevent the lookup from running first.
 
 ## Check: distinguish form rules from enforcement
 
-The pinned UI offers these types. The campaign checked their delivered values
+The 2.19.12 UI offers these types. The campaign checked their delivered values
 using API requests shaped like the form:
 
 | Type | What to expect |
@@ -180,11 +193,12 @@ using API requests shaped like the form:
 | Text | Newlines survive in a multiline value. |
 | Secret | Supplied through the task's transient `secret` field; absent from the stored task record, but not automatically masked if printed. |
 
-**Required, type, enum membership and defaults are UI rules only.** Direct API
-launches omitted required/defaulted values and supplied `abc` for an integer
-and `purple` for an enum; the probe still ran with those values. The API does
-not turn a survey into an input policy. Retain `ansible.builtin.assert` checks
-in the playbook, even when the browser form looks restrictive.
+**Required and defaults are UI rules only.** Direct API launches that omitted
+required or defaulted values still ran. In 2.19.12 the same held for `abc` as
+an integer and `purple` as an enum. From 2.19.19 on, the server refuses both with
+HTTP 400, and it still accepts a missing answer. A survey is therefore no
+complete input policy. Retain `ansible.builtin.assert` checks in the playbook,
+even when the browser form looks restrictive.
 
 Try count `4`: it is an integer the form can accept, but this playbook must
 fail its assertion before the report task. Restore `2` and confirm it passes.
@@ -200,7 +214,7 @@ The labels are check boxes under **Prompts** or **Ansible prompts**:
 | Limit | `task_params.allow_override_limit` / `params.limit` | Allowed: changed the actual host limit. Off: task value stored but silently ignored; template limit used. |
 | Branch | `allow_override_branch_in_task` / `git_branch` | Allowed with a cloned Git repository: changed marker and commit. Off: template branch ran despite the requested branch. |
 | CLI args | `allow_override_args_in_task` / `arguments` | Allowed: appended arguments took effect. Off: stored arguments were silently ignored. |
-| Extra variables | Task `environment`, a JSON-encoded object | No corresponding gate: merged over group JSON even on the locked template. |
+| Extra variables | Task `environment`, a JSON-encoded object | 2.19.12 had no gate: merged over group JSON even on the locked template. From 2.19.19 on, a launch with a variable that the template's survey does not declare is refused with HTTP 400. |
 
 Task CLI `-e` arguments came last and won duplicate extra-variable keys. Leave
 arbitrary CLI overrides off for this exercise. A “locked” template does not
@@ -213,7 +227,7 @@ override returned to the default. A branch-shaped value on a local-folder
 task record is not evidence of a checkout.
 
 The tested nonexistent host limit failed with no hosts to target. Tags,
-skip-tags, verbosity and Galaxy-install prompts exist in the pinned source,
+skip-tags, verbosity and Galaxy-install prompts exist in the 2.19.12 source,
 but their combinations are not tested by this inputs exercise.
 
 ## Check: interpret rejected launches
@@ -235,7 +249,8 @@ after an error. [Chapter 17](17-api-and-integrations.md) covers API access.
 
 These are distinct failure paths. A 500 does not by itself tell you whether a
 task row exists. The branch result concerns invalid name syntax, not every
-possible missing or inaccessible Git branch.
+possible missing or inaccessible Git branch. From 2.19.19 on, malformed JSON in a
+task's `environment` or `secret` is refused with HTTP 400, and no task is created.
 
 ## Concept: views and build versions
 

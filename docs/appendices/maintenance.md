@@ -34,12 +34,12 @@ unused `meta.name`: a duplicate returned HTTP 400. CLI export matched the API's
 JSON content. API restore made the restoring user owner; CLI import made the
 first database admin owner.
 
-Treat exports as private: the test found a webhook alias in plain text. The pinned source
+Treat exports as private: the test found a webhook alias in plain text. The 2.19.12 source
 also permits ordinary variable values and some runner fields to contain credentials.
 Project Guests could download backups in the test. Review membership accordingly.
 
 **Where: controller, as your administrator account, on the isolated
-replacement.** Prerequisites: the same 2.19.12 binary/schema, an existing
+replacement.** Prerequisites: the original controller's Semaphore release, an existing
 **Ansible Automation** project, and no project named **Portability practice**.
 For this exercise use a source with no schedules or integrations; imported
 schedules can become active. The CLI opens the database and applies pending
@@ -89,7 +89,7 @@ Review these boundaries before enabling any imported work:
 | Runners | Pinned source clears restored project-runner tokens; registration must be established separately. |
 
 Populated JWT/schedule fields and runner restoration were not tested in this
-export run. Restore is nontransactional in the pinned source: inspect for a
+export run. Restore is nontransactional in the 2.19.12 source: inspect for a
 partial project after failure.
 
 Cleanup: delete only **Portability practice**. **Where: controller, as your
@@ -236,7 +236,7 @@ each to finish, and check History for the newest three tasks. The campaign's har
 local play kept three. Pruned tasks and their output returned HTTP 400; their six task
 events remained. Increasing the limit later cannot recover deleted output.
 
-The pinned source prunes on task creation, not on an age-based timer. It uses a 10%
+The 2.19.12 source prunes on task creation, not on an age-based timer. It uses a 10%
 threshold and a timestamp cutoff, so larger limits are not a strict always-exactly-N
 guarantee. It does not filter pruning by task status.
 
@@ -253,11 +253,16 @@ practice** template. Neither project export nor surviving events preserves task 
 
 ## Do: rehearse an upgrade on a restored copy
 
+To the release that this copy of the guide pins,
+[`controller/update-runtime.sh`](../controller-update.md#do-update-the-ansible-runtime-and-semaphores-ssh-settings)
+upgrades in place, and puts the earlier program and database back when the new
+release does not start. Rehearse any other upgrade first.
+
 **Where: browser/API as administrator, then controller as root.** Use [chapter 10's
 isolated restore](../10-recovery.md#restore-first-into-an-isolated-replacement) first.
 Record versions, schema and a successful authenticated Ping. Before the real change,
 pause schedules/integrations, prevent manual launches and wait for an empty live task
-pool (`GET /api/tasks` as admin). Commit-check schedules need special care: the pinned
+pool (`GET /api/tasks` as admin). Commit-check schedules need special care: the 2.19.12
 source still polls them with `active: false`; remove the exact polling schedules after
 recording their settings, or keep the copy isolated. Take chapter 10's capture before
 changing the binary or database.
@@ -285,7 +290,8 @@ not prove populated newer data survives a downgrade.
 
 For a failed upgrade, restore chapter 10's matching pre-upgrade capture and
 runtime, then prove a credential-using task. Do not use `--undo-to` as your
-recovery plan. Future-version upgrades were not tested. Whole-database flags
+recovery plan. From 2.19.12 the guide has upgraded to 2.19.21, in December 2026,
+and to no later release. Whole-database flags
 `--err-log-size`, `--skip-task-output` and `--merge-existing-users` are parsed
 but unused in 2.19.12. Remove only the isolated rehearsal copy after its checks;
 retain the capture under its policy.

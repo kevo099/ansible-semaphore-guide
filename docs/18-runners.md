@@ -12,7 +12,7 @@ Run Ping on a global runner; verify execution location, trust and availability.
 | Tested with | RHEL 9.8 server; Ubuntu 24.04 amd64 runner and target; Python 3.12; ansible-core 2.21.4. |
 | UI or API path | Global **Runners** page; administrator API `/api/runners`; `semaphore runner register` and `start`. |
 | Evidence | [September 2026 runner checks](validation/2026-09-community.md#runners). |
-| Known limits | Project runners and UI tag routing are paid. Docker/Kubernetes per-task executors are paid and were not tested. CLI unregister is broken in this release. |
+| Known limits | Project runners and UI tag routing are paid. Docker/Kubernetes per-task executors are paid and were not tested. CLI unregister is broken in 2.19.12. |
 
 ## Concept: execution and trust
 
@@ -87,11 +87,11 @@ set -euo pipefail
 apt-get update
 apt-get install -y python3.12 python3.12-venv git curl tar openssh-client ca-certificates
 runner_download=$(mktemp -d)
-runner_archive=semaphore_community_2.19.12_linux_amd64.tar.gz
+runner_archive=semaphore_community_2.19.21_linux_amd64.tar.gz
 curl -fL --retry 3 -o "$runner_download/$runner_archive" \
-  "https://github.com/semaphoreui/semaphore/releases/download/v2.19.12/$runner_archive"
+  "https://github.com/semaphoreui/semaphore/releases/download/v2.19.21/$runner_archive"
 printf '%s  %s\n' \
-  2576f8a473c5e91bd0d7833976111c56f0ad43720210f9ca437037d10acd97cc \
+  d3abfe1df1b80efebae08a53da71c337957884f933d42071fde5cd98f07f7b7d \
   "$runner_download/$runner_archive" | sha256sum --check
 tar -xzf "$runner_download/$runner_archive" -C "$runner_download" semaphore
 install -m 0755 "$runner_download/semaphore" /usr/local/bin/semaphore
@@ -105,8 +105,17 @@ semaphore version
 )
 ```
 
-Confirm Semaphore 2.19.12 matches the server and Ansible reports core 2.21.4;
-the campaign verified both. Install additional playbook dependencies here too.
+Confirm that `semaphore version` prints the controller's own release, here
+2.19.21, and that Ansible reports core 2.21.7. The campaign ran these steps with
+2.19.12 and 2.21.4. Install additional playbook dependencies here too.
+
+**A runner that is already registered** needs the same Semaphore release as its
+controller, and the controller's [runtime update](controller-update.md#do-update-the-ansible-runtime-and-semaphores-ssh-settings)
+does not reach it. While it has no task, run `systemctl stop semaphore-runner`
+there, the block above from the newer copy of the guide, and
+`systemctl start semaphore-runner`. The block replaces the program and the
+pinned packages only; the runner's configuration, account and registration
+stay. This update of a runner was not run.
 
 ```bash
 useradd --system --create-home --home-dir /var/lib/semaphore-runner \
@@ -134,7 +143,7 @@ rm /tmp/runner-server-ca.pem /tmp/runner-known-hosts
   "env_vars": {
     "PATH": "/opt/semaphore-runner/venv/bin:/usr/local/bin:/usr/bin:/bin",
     "ANSIBLE_HOST_KEY_CHECKING": "True",
-    "ANSIBLE_SSH_ARGS": "-o ControlMaster=auto -o ControlPersist=60s -o UserKnownHostsFile=/etc/semaphore-runner/known_hosts -o StrictHostKeyChecking=yes"
+    "ANSIBLE_SSH_ARGS": "-o ControlMaster=auto -o ControlPersist=60s -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o UserKnownHostsFile=/etc/semaphore-runner/known_hosts -o StrictHostKeyChecking=yes"
   },
   "runner": {
     "name": "Runner practice",
@@ -236,7 +245,7 @@ Use the [chapter 6 forms](06-semaphore.md) to create these exercise objects:
 
 | Object | Settings |
 | --- | --- |
-| **Runner practice repository** | **Repositories → New Repository**; the guide's public HTTPS Git URL; reviewed tag `v1.2.0`; Access Key **None**. |
+| **Runner practice repository** | **Repositories → New Repository**; the guide's public HTTPS Git URL; the tag of the release you reviewed, `v1.12.0` or later; Access Key **None**. |
 | **Runner practice inventory** | **Inventory → New Inventory → Ansible Inventory**; **Static**; text below; existing target SSH and sudo credentials. |
 | **Runner practice Ping** | **Task Templates → New template → Ansible Playbook**; the two objects above; `playbooks/baseline/ping.yml`; **Defaults**; **Limit → Add limit**: `runner-target`. |
 

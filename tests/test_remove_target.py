@@ -8,8 +8,11 @@ import subprocess
 import tempfile
 import unittest
 
+from test_update_controller import load
+
 
 ROOT = Path(__file__).resolve().parents[1]
+move = load("move-target")
 SCRIPT = ROOT / "controller" / "remove-target.sh"
 # Documentation addresses (RFC 5737), built in parts so the publication check accepts them.
 TEST_NET = ".".join(("192", "0", "2"))
@@ -30,8 +33,10 @@ ansible_user=svc_ansible
 ansible_python_interpreter=/usr/bin/python3
 """
 WITHOUT_ALMA = INVENTORY.replace(f"lab-alma ansible_host={ALMA}\n", "")
+OWN_KEY = (f"If another machine gets {ALMA}, forget the old key in your own account as well, without sudo: "
+           f"ssh-keygen -R {ALMA}\n")
 HINT = ("Only the controller changed: lab-alma itself still has the svc_ansible account, its authorized keys, "
-        "its sudo rule and its SSH drop-in.\n")
+        "its sudo rule and its SSH drop-in.\n" + OWN_KEY)
 
 
 @unittest.skipUnless(shutil.which("ssh-keygen") and shutil.which("flock"), "needs ssh-keygen and flock")
@@ -92,13 +97,25 @@ class RemoveTargetTests(unittest.TestCase):
         return self.inventory.read_text(), self.known_hosts.read_text()
 
     def backups(self):
-        return sorted(self.inventories.glob("lab.ini.before-remove-*.bak"))
+        return sorted(self.inventories.glob("*.ini.before-remove-*.bak"))
+
+    def set_up_prod(self, line=f"lab-alma ansible_host={ALMA}"):
+        """Prod and All as controller/setup-inventories.py makes them, and lab-alma moved to Prod."""
+        self.inventories.chmod(0o750)
+        self.inventory.write_text(WITHOUT_ALMA)
+        self.prod = self.inventories / "prod.ini"
+        self.write_prod(line)
+        move.links(self.inventories / "all", create=True)
+
+    def write_prod(self, line):
+        self.prod.write_text(move.PROD.replace("[prod_enterprise_linux]\n", f"[prod_enterprise_linux]\n{line}\n", 1))
+        self.prod.chmod(0o640)
 
     def leftovers(self):
-        """Every file besides the two the script edits and the copies it keeps."""
+        """Every file besides the ones the script edits, the folder All and the copies it keeps."""
         return sorted(str(p.relative_to(self.work)) for folder in (self.inventories, self.etc)
                       for p in folder.iterdir() if p not in (self.inventory, self.known_hosts)
-                      and p not in self.backups())
+                      and p.name not in ("prod.ini", "all") and p not in self.backups())
 
     def assertUnchanged(self, result, returncode, before=None):
         self.assertEqual(result.returncode, returncode, result.stdout + result.stderr)
@@ -246,6 +263,7 @@ class RemoveTargetTests(unittest.TestCase):
         self.assertEqual(self.state(), (inventory.replace(f"lab-alma ansible_host={ALMA}\n", ""), keys))
         self.assertIn(f"Kept the trusted host key of {ALMA} in {self.known_hosts}: lab-alma-old in the inventory "
                       "uses that address too.\n", result.stdout)
+        self.assertNotIn(OWN_KEY, result.stdout)
 
     def test_a_host_named_by_the_address_shares_it_too(self):
         inventory = INVENTORY.replace("[ubuntu]\n", f"[ubuntu]\n{ALMA}\n")
@@ -263,6 +281,7 @@ class RemoveTargetTests(unittest.TestCase):
         self.assertEqual(os.stat(self.known_hosts).st_ino, before)
         self.assertIn(f"Kept the trusted host key of {ALMA} in {self.known_hosts}, as --keep-key asks.\n",
                       result.stdout)
+        self.assertNotIn(OWN_KEY, result.stdout)
 
     def test_every_key_line_for_the_address_goes_hashed_ones_too(self):
         hashed = self.work / "hashed"
@@ -325,14 +344,20 @@ class RemoveTargetTests(unittest.TestCase):
     def test_a_failed_replacement_of_the_inventory_puts_known_hosts_back(self):
         # known-hosts is replaced first; then the inventory's replacement fails.
         real_mv = shutil.which("mv")
-        self.stub("mv", f'for last; do :; done\ncase "$last" in */lab.ini) exit 1 ;; esac\nexec {real_mv} "$@"')
-        before = os.stat(self.known_hosts)
-        result = self.remove()
-        self.assertEqual(result.stdout, f"Could not replace {self.inventory}.\n"
-                                        f"Put {self.known_hosts} back as it was; nothing changed.\n")
-        self.assertUnchanged(result, 1)
-        after = os.stat(self.known_hosts)
-        self.assertEqual((after.st_ino, stat.S_IMODE(after.st_mode)), (before.st_ino, 0o640))
+        self.stub("mv", f'for last; do :; done\ncase "$last" in */inventories/*.ini) exit 1 ;; esac\nexec {real_mv} "$@"')
+        for environment in ("lab", "prod"):
+            with self.subTest(environment=environment):
+                if environment == "prod":
+                    self.set_up_prod()
+                inventory = self.inventories / f"{environment}.ini"
+                before, texts, listed = os.stat(self.known_hosts), self.state(), inventory.read_text()
+                result = self.remove()
+                self.assertEqual(result.stdout, f"Could not replace {inventory}.\n"
+                                                f"Put {self.known_hosts} back as it was; nothing changed.\n")
+                self.assertUnchanged(result, 1, texts)
+                self.assertEqual(inventory.read_text(), listed)
+                after = os.stat(self.known_hosts)
+                self.assertEqual((after.st_ino, stat.S_IMODE(after.st_mode)), (before.st_ino, 0o640))
 
     def test_concurrent_edits_survive_removal_and_cancel_the_other_replacement(self):
         for target in (self.inventory, self.known_hosts):
@@ -343,6 +368,66 @@ class RemoveTargetTests(unittest.TestCase):
                 self.assertIn("changed during removal", result.stdout)
                 self.assertUnchanged(result, 1, tuple(text + ("# edited\n" if p == target else "")
                                                       for text, p in zip(before, (self.inventory, self.known_hosts))))
+
+    def test_a_machine_that_was_moved_to_prod_is_retired_from_there(self):
+        self.set_up_prod()
+        before, lab = self.prod.read_text(), os.stat(self.inventory).st_ino
+        result = self.remove()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.prod.read_text(), self.state()),
+                         (move.PROD, (WITHOUT_ALMA, f"{UBUNTU} {self.ubuntu_key['line']}\n")))
+        [backup] = self.backups()
+        self.assertRegex(backup.name, r"^prod\.ini\.before-remove-lab-alma\.\d{8}T\d{6}\.bak$")
+        self.assertEqual(backup.read_text(), before)
+        self.assertEqual(result.stdout, (
+            f"Removed lab-alma ansible_host={ALMA} from {self.prod}; the inventory as it was is in {backup}.\n"
+            f"Removed 1 trusted host key line(s) for {ALMA} from {self.known_hosts}:\n"
+            f"  {self.alma_key['fingerprint']} (RSA)\n" + HINT))
+        # It is written as the folder's owner too, and Lab is not written at all.
+        calls = [line.split() for line in self.owner_calls.read_text().splitlines()]
+        self.assertEqual({user for user, _ in calls}, {self.inventories.owner()})
+        self.assertEqual([command for _, command in calls][1:],
+                         ["sha256sum", "mktemp", "sh", "chgrp", "chmod", "sha256sum", "cp", "sha256sum", "mv"])
+        self.assertEqual(os.stat(self.inventory).st_ino, lab)
+        # The mover still accepts both files, with their owner, group, mode and links.
+        self.assertEqual(set(move.read_pair(self.inventories)[1]), {"lab-ubuntu"})
+        self.assertEqual(self.leftovers(), [])
+        # A name that is in neither names both, so nobody looks for it in the other one.
+        result = self.remove()
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, f"lab-alma is not in {self.inventory} or {self.prod}; nothing changed.\n"))
+
+    def test_with_prod_set_up_a_machine_in_lab_is_retired_from_lab(self):
+        self.set_up_prod()
+        prod = self.prod.read_text()
+        result = self.remove("lab-ubuntu")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Removed lab-ubuntu ansible_host={UBUNTU} from {self.inventory}; ", result.stdout)
+        self.assertEqual((self.prod.read_text(), set(move.read_pair(self.inventories)[1])), (prod, {"lab-alma"}))
+
+    def test_what_is_refused_in_lab_is_refused_in_prod_and_an_interrupted_move_stops_it(self):
+        self.set_up_prod()
+        unchanged = (WITHOUT_ALMA, self.state()[1])
+        for name in ("lab", "prod", "prod_ubuntu", "prod_enterprise_linux"):
+            with self.subTest(name=name):
+                result = self.remove(name)
+                self.assertEqual(result.stdout, f"{name} is the name of an inventory group, not of a host; nothing changed.\n")
+                self.assertUnchanged(result, 1, unchanged)
+        line = f"lab-alma ansible_host={ALMA}"
+        for entry, message in ((line + " ansible_port=2222", "Unsupported entry in prod.ini at line 5. Review it manually."),
+                               (line + "\n" + line, "Duplicate inventory alias lab-alma.")):
+            with self.subTest(entry=entry):
+                self.write_prod(entry)
+                before = self.prod.read_text()
+                result = self.remove()
+                self.assertIn(message, result.stderr)
+                self.assertUnchanged(result, 1, unchanged)
+                self.assertEqual(self.prod.read_text(), before)
+        self.write_prod(line)
+        (self.inventories / ".move-pending").mkdir()
+        result = self.remove()
+        self.assertIn("Interrupted move.", result.stderr)
+        self.assertEqual((result.returncode, self.state(), self.backups()), (1, unchanged, []))
 
     def test_a_failure_before_any_replacement_changes_nothing(self):
         for tool in ("chown", "cp", "ln"):

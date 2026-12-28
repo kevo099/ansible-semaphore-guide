@@ -3,86 +3,95 @@
 [Back to the guide](../README.md) · [Stage 1: install the controller](stage-1-controller.md)
 
 **Where: the controller, as its administrator.** A controller whose installer
-seeded the guide's project can take a newer release of the guide without being
-reinstalled: any Enterprise Linux controller, and an Ubuntu controller installed
-from release `v1.5.0` on. An Ubuntu controller from an earlier release, or one
-built [by hand](manual-controller-ubuntu.md), has no seeded project, so the
-update tool refuses it with `This controller was not set up by an installer
-that seeds Semaphore; there is nothing to update.`; build its project by hand
-as [chapter 6](06-semaphore.md) describes. The installers refuse to run a
-second time, so use [`controller/update-controller.sh`](../controller/update-controller.sh)
-instead of installing again. It works the same on Ubuntu and Enterprise Linux
-controllers, including the SELinux labels of the files it writes.
+seeded the guide's project takes a newer release of the guide without being
+reinstalled: any Enterprise Linux controller, and an Ubuntu controller
+installed from release `v1.5.0` on. The installers refuse to run a second time;
+[`controller/update-controller.sh`](../controller/update-controller.sh) is the
+way. An Ubuntu controller from an earlier release, or one built
+[by hand](manual-controller-ubuntu.md), has no seeded project, and the tool
+refuses it with `This controller was not set up by an installer that seeds
+Semaphore; there is nothing to update.`; build its project by hand as
+[chapter 6](06-semaphore.md) describes.
 
 For a menu change alone, [organize the Task Templates tabs](task-tabs.md#organize-an-existing-project).
 This works independently of a playbook or runtime update.
 
-**Upgrading from v1.15.0 for Lab, Prod and All?** A plan with nothing to
-change is expected on a current, unmodified installation. The updater leaves
-the original inventory and the 24 installed templates in place. Follow the
-[one-time inventory setup](inventory-environments.md#set-up-once) from the
-new checkout to create the files, register Prod and All and add **Ping by
-inventory**. Use this checkout for future onboarding and removal so the
-helpers check Prod membership. Keep the new selector off change templates.
-
-The whole upgrade is at most four steps, each described below. A controller
-installed from `v1.8.0` or later needs only the first two.
+The whole upgrade is at most five steps, each described below:
 
 1. [Get the newer copy](#do-get-the-newer-copy-of-the-guide) and
    [read the plan](#do-read-the-plan).
 2. [Apply the update](#do-apply-the-update) to the lab folder and the
    Semaphore project.
-3. [Update the Ansible runtime and Semaphore's SSH settings](#do-update-the-ansible-runtime-and-semaphores-ssh-settings),
-   when the last lines of the plan name them.
+3. [Update Ansible, Semaphore and its settings](#do-update-the-ansible-runtime-and-semaphores-ssh-settings),
+   when the last lines of the plan name them. For `v1.17.0` they do on every
+   controller installed earlier.
 4. If you like, [bring machines you added earlier to the current
    standard](#do-bring-earlier-machines-to-the-current-standard).
+5. If you like, [move the jobs to the tabs that the pages name](task-tabs.md#organize-an-existing-project).
+   The update keeps your layout: on a controller from before `v1.14.0` **Ping** stays on
+   **Baseline**, and **Health report** and **Reboot one target** on **Operations**, where
+   the pages say **Checks** and **Reboot**. A tab that the update adds, **STIG · Oracle
+   Linux 9**, comes after your last one.
+
+A controller from a release before `v1.12.0` also gets new names, tabs and
+paths; [the last section](#coming-from-a-release-before-v1120) is for that one.
 
 ## Before enabling scheduled jobs after an update
 
-Review any scheduled Baseline and Patch jobs. Each apply now needs a fresh,
-successful preview with the same runner and selection. Update the callback and
-`ansible.cfg` together. Run the [selection check](inventory-checks.md) on an
-enrolled host and test the preview and apply sequence on a disposable target
-before resuming scheduled changes.
+Review any scheduled Baseline and Patch jobs. Each apply needs a fresh,
+successful preview with the same runner and selection. That holds for your own
+copies of those templates as well: run the preview with the **Limit** that the
+copy has. Run the
+[selection check](inventory-checks.md) on an enrolled host and test the preview
+and apply sequence on a disposable target before resuming scheduled changes.
 
-## Controllers installed from v1.8.0 or earlier
+The update leaves your inventory as it is, and every template setting that you
+changed. Groups of your own in `lab.ini` keep working as a **Limit**, except in
+**Users** and **Webserver**, which take one machine per run now.
 
-Releases up to `v1.8.0` kept the controller tools in the guide's `scripts/`
-folder. Newer copies of the guide keep them in `controller/`, and this page
-uses those paths.
-
-- In the newer copy, `sudo bash scripts/update-controller.sh` still works for
-  one release: it is a small wrapper that passes its options on to
-  `controller/update-controller.sh`. Prefer the new path.
-- VMs prepared with an earlier copy of the onboarding files print
-  `sudo bash scripts/add-target.sh --from-info`. That command also still works
-  in the newer copy for one release, through the same kind of wrapper; the new
-  path is `controller/add-target.sh`.
-- That move of the tools changed nothing in the lab folder or in Semaphore:
-  the lab folder keeps `ansible.cfg` and `scripts/summarize_xccdf.py` where
-  they were. Release `v1.12.0` is the one that moves the playbooks and renames
-  what the installer seeded, as
-  [its section](#feature-names-tabs-and-folders) describes.
-- Earlier versions of this page cloned each release into a new folder, such as
-  `~/guide-v1.8.0`. You can keep using that folder as the guide's folder, or
-  clone again into `~/ansible-semaphore-guide`.
+**For Lab, Prod and All,** run the
+[one-time inventory setup](inventory-environments.md#set-up-once) from the new
+copy after the update. It reuses what you set up by hand in `v1.16.0`. Then run the
+updater once more, as [Run jobs on Prod](inventory-environments.md#run-jobs-on-prod)
+shows. Use the new copy for onboarding and removal from then on, so that the
+helpers check Prod membership.
 
 ## Do: get the newer copy of the guide
 
-**Where: the controller, in the guide's folder, as your administrator.**
+Let GitHub tell you when there is one: on the page of
+[this repository](https://github.com/kevo099/ansible-semaphore-guide) choose
+**Watch → Custom → Releases**. A security fix of Semaphore reaches your controller through
+a release of this guide, which pins the version.
+
+**Where: the controller, in the guide's folder, as your administrator.** Every page
+of this guide expects that folder as `~/ansible-semaphore-guide`. If yours has
+another name, such as `~/guide-v1.8.0`, rename it once:
+
+```bash
+mv -T ~/guide-v1.8.0 ~/ansible-semaphore-guide
+```
+
+If `mv` refuses with `File exists` or `Directory not empty`, an earlier copy has
+that name: move it aside first. On a controller with
+[the four `fapolicyd` rules](09-security-benchmarks.md#harden-the-controller-itself),
+write them again afterwards, because one of them names the folder.
+
 Replace `RELEASE_TAG` with the tag of the release you want, as the repository's
 releases page names it; `git tag --list` shows the tags you have after the
 fetch:
 
 ```bash
-cd ~/ansible-semaphore-guide   # or your guide's folder, such as ~/guide-v1.8.0
+cd ~/ansible-semaphore-guide
 git status --short
 git fetch --tags origin
 git checkout RELEASE_TAG
 ```
 
-`git status --short` should print nothing; if it lists a guide file you edited,
-copy your edit aside first. Git warns that the checkout is a "detached HEAD";
+`git status --short` should print nothing. If it lists a guide file you edited,
+such as an `onboard-linux.sh` that you filled in, copy it aside, then put the
+guide's version back with `git checkout -- FILE`. Until then the last command
+refuses with `Your local changes to the following files would be overwritten by
+checkout`, and the folder stays on the old release. Git warns that the checkout is a "detached HEAD";
 that is expected for a release tag. Run every command on this page from this
 folder, and run `add-target.sh` from it too.
 
@@ -114,14 +123,14 @@ versions: yours, the guide's version you last installed, and the new one.
 
 The plan also lists the `content/` folders it would create for SCAP files you
 supply, the Semaphore variable groups, template tabs and templates it would
-add, the seeded templates it would put on a tab, and the seeded objects that
-this release replaces. On a controller of a release before `v1.12.0` it also
-lists the names it would change, the tabs it would renumber and the templates
-it would point at a new path. It shows whether the readiness check passes before the
-update. Its last lines name the Ansible runtime and Semaphore's SSH settings
-when those are older than this copy, as
+add, the seeded templates it would put on a tab or give a **Limit** in the Run
+dialog, and the seeded objects that this release replaces. It names `playbooks/callback_plugins/__pycache__` when
+that folder has to be made, or opened to the `semaphore` account again: a run
+under `umask 077` leaves it closed, and then every job fails. It shows whether
+the readiness check passes before the update. Its last lines name the Ansible
+runtime, Semaphore and its settings when those are older than this copy;
 [their section](#do-update-the-ansible-runtime-and-semaphores-ssh-settings)
-shows.
+updates them.
 
 To keep the plan, add `| tee ~/update-plan.txt` to the command. When the tool
 asks for a Semaphore login, the question appears on the terminal and stays out
@@ -152,7 +161,12 @@ It then logs in to Semaphore and checks the project before changing anything.
 Only templates bound to the lab folder's repository and inventory count as
 seeded, so a template of yours with the same name is left alone. In Semaphore it
 adds what the project lacks, and puts a seeded template that has no tab on its
-tab. When all your seeded templates use the same vault password, as the
+tab. Releases before `v1.17.0` seeded **Health report**, Baseline, Patch, the STIG
+audits, **Users** and **Webserver** without a **Limit** in the Run dialog. The
+update adds it where you have not changed the template's Ansible options, so that
+a job can [leave out a machine that is off](08-operations.md#when-one-machine-is-off).
+**Users** and **Webserver** now take one machine per run, also in copies of
+yours. When all your seeded templates use the same vault password, as the
 per-target sudo option in
 [Stage 4](stage-4-add-target-first-job.md#do-give-semaphore-the-sudo-password)
 sets up, the new templates get it too. Before it edits any template, it saves
@@ -162,10 +176,7 @@ setting. If it cannot confirm an edit, it leaves a `pending-template-ID.json`
 record there, and later runs stop until you have checked that template in the
 UI and deleted the record. It never changes Semaphore itself, the database,
 Ansible, the machines in the inventory, a key's secret, a template's variable
-groups, or a tab you chose, and it deletes nothing unless you ask, as
-[the STIG tab section](#from-one-stig-tab-to-one-per-system) describes. The
-names and playbook paths that the update to `v1.12.0` changes are listed under
-[Feature names, tabs and folders](#feature-names-tabs-and-folders).
+groups, or a tab you chose, and it deletes nothing unless you ask.
 
 Last, it checks that the lab folder is exactly as planned; if you edited a
 guide file meanwhile, it stops without touching the folder, and a second run
@@ -189,15 +200,6 @@ commit with `git revert COMMIT` as the folder's owner and run the update. After
 a later update, the revert restores the previous record, so the next update
 plans the same changes again; check its plan before `--apply`.
 
-A revert of the update to `v1.12.0` also takes the playbooks' new folders out
-of the lab folder, while the seeded templates in Semaphore go on naming them
-and the renamed objects keep their new names. Those templates then fail with a
-playbook that is not there, while a template of yours on an earlier path
-runs. Get the files back as the paragraph above says: after the folder's
-first update by reverting the revert commit, otherwise by running the update
-again. The earlier names and paths of every object are in the root-only files
-under `/root/ansible-lab-update/` that the update saved first.
-
 ## Options and logins
 
 With a different lab folder, add the same `--lab-dir DIR` the installer used;
@@ -215,27 +217,242 @@ project's owner or a manager, as
 [chapter 17](17-api-and-integrations.md#do-inspect-swagger-and-token-access)
 shows, pass it as `SEMAPHORE_API_TOKEN` with
 `sudo --preserve-env=SEMAPHORE_API_TOKEN`, and delete the token afterwards.
-Two renames of the update to `v1.12.0` need more than a manager's login:
-Semaphore lets only an administrator or the project's owner rename the project,
-and only an administrator rename a user. With another login the plan says which
-of those names it leaves, and updates everything else.
 
-## The Operations tab
+## Readiness before and after
 
-A controller with the older tab layout installed before **Operations** existed gets it from the
-update: `--apply` adds the tab after your existing tabs, with its two
-templates, **Health report** and **Reboot one target**, and copies their
-playbooks, `playbooks/operations/report.yml` and `playbooks/operations/reboot.yml`, into the lab
-folder. It changes nothing else: your other tabs keep their order, and no
-other template changes. The plan lists them under `Template tabs to add` and
-`Templates to add`. The new controller tools of the same release,
-`controller/onboard-target.sh`, `controller/lab-sudo.py` and
-`controller/remove-target.sh`, run from the guide's folder and need nothing
-from the update; on a controller installed earlier, make the copy of the
-service key that Stage 3 uses yourself, as
-[Stage 1](stage-1-controller.md#do-save-the-service-key) shows.
+The update tool runs the readiness check before and after the update. A check
+that already failed before is listed with its fix, and the update still
+completes; only a check that newly fails ends it with an error. On a controller
+whose UI was exposed over HTTPS before 24 September 2026, expect
+`nginx_listens_only_where_expected`: the exposure script then left nginx's
+default site on port 80. Run it again from the new copy, which removes that site
+and keeps your certificate, so the browser's fingerprint does not change:
 
-## Feature names, tabs and folders
+```bash
+sudo bash controller/expose-semaphore.sh --mode https
+```
+
+On a controller already exposed over HTTPS, or on loopback, this does not
+restart Semaphore, so running tasks continue.
+
+## Do: update the Ansible runtime and Semaphore's SSH settings
+
+Ansible, the Semaphore program, its settings and its systemd unit live outside
+the lab folder and the project, so the update tool leaves them alone and only
+names them. [`controller/update-runtime.sh`](../controller/update-runtime.sh)
+updates them, on Ubuntu and Enterprise Linux alike. Without options it shows
+its plan and changes nothing:
+
+```bash
+sudo bash controller/update-runtime.sh
+```
+
+On an Ubuntu controller installed from `v1.16.0`:
+
+```text
+This copy of the guide -> the controller's Ansible runtime, Semaphore and its settings
+  Ansible runtime /opt/ansible-venv, packages to install at the pinned version: 6
+    ansible-core 2.21.4 -> 2.21.7
+    cryptography 50.0.1 -> 50.0.2
+    MarkupSafe 3.0.3 -> 3.0.4
+    packaging 26.3 -> 26.4
+    pycparser 3.0 -> 3.12
+    PyYAML 6.0.3 -> 6.0.5
+  Semaphore 2.19.12 -> 2.19.21; its database is saved first.
+  SSH connection reuse for Semaphore jobs: already set.
+  SSH connection check for Semaphore jobs: to add to ANSIBLE_SSH_ARGS in /etc/semaphore/config.json.
+  Semaphore's start after a PostgreSQL update: to add to postgresql@16-main.service; without it Semaphore stays stopped.
+Plan only. Run again with --apply to make these changes; Semaphore stops while they are made.
+```
+
+| Part | What it is for |
+| --- | --- |
+| Ansible runtime | The versions that [`requirements-controller.txt`](../requirements-controller.txt) pins, installed in place. Packages you added are kept. |
+| Semaphore | The Community release this copy pins, downloaded and checked against its SHA-256 before anything stops. |
+| SSH connection reuse | A job logs in to a machine once instead of once per task. Controllers installed before `v1.8.0` lack it. |
+| SSH connection check | A job ends two minutes after a machine stops answering. In a test with a machine switched off it ended after 135 seconds; without the check it took 980, and every queued job waited with it. |
+| Start after a PostgreSQL update | On Ubuntu only: a [PostgreSQL update](11-troubleshooting.md#semaphore-stays-stopped-after-ubuntu-updated-postgresql) stops Semaphore, and until now nothing started it again. |
+
+**Why update Semaphore.** Two advisories of medium severity have been published
+since 2.19.12. With either, somebody with the manager role in one project can
+change something in another: a template's vault entry
+([GHSA-ffp6-w57q-758q](https://github.com/semaphoreui/semaphore/security/advisories/GHSA-ffp6-w57q-758q),
+fixed in 2.19.20), or its list of repositories
+([GHSA-q9cq-8j9q-r93m](https://github.com/semaphoreui/semaphore/security/advisories/GHSA-q9cq-8j9q-r93m),
+fixed in 2.19.22). On December 25, 2026 there was no Community download of
+2.19.22, so 2.19.21 does not have the second fix yet. Until a release of the
+guide does, give the manager role only to people you trust with every project
+on the controller.
+
+While no task runs, apply the plan:
+
+```bash
+sudo bash controller/update-runtime.sh --apply
+```
+
+It ends with `Updated. The readiness check passed.` On an Ubuntu controller
+the run that took Semaphore from 2.19.12 to 2.19.21 lasted 2.7 seconds. While
+a Semaphore task runs, it stops before it changes anything, because stopping
+Semaphore ends that task; `--force` goes ahead anyway. The start after a
+PostgreSQL update needs no stop. It downloads from GitHub and PyPI; name
+[an outbound proxy](stage-1-controller.md#behind-an-outbound-proxy) on its
+command line as you did for the installer. A second run reports `Nothing to do:
+all of it matches this copy of the guide.`
+
+A registered [runner](18-runners.md#do-install-the-runtime) is an installation
+of its own and needs the same Semaphore release as the controller. Update it
+right afterwards, as chapter 18 describes.
+
+### If it fails, or you want to go back
+
+Before it changes a part, it saves that part as it was, for root only, under
+`/root/ansible-lab-update/`, with the time in each name:
+
+| File | Holds |
+| --- | --- |
+| `ansible-venv-before-TIME.txt` | The list of installed packages |
+| `semaphore-config-before-TIME.json` | Semaphore's configuration, with its secrets |
+| `semaphore-VERSION-TIME` | The earlier Semaphore program |
+| `semaphore-db-before-TIME.dump` | Semaphore's database, with its secrets |
+
+If the packages do not install, it installs the earlier ones again. If the new
+Semaphore cannot be installed, cannot prepare the database or does not answer,
+it puts the earlier program and the saved database back and says so; the last
+two cases were tried on a controller, and its templates and keys were intact
+afterwards. When it ends early for another reason, such as a full disk or a
+closed SSH session, it starts Semaphore again; run it once more when the cause
+is gone.
+
+To go back later, open a root shell on the controller with `sudo -i`, stop
+Semaphore while no task runs, take back the parts you want, and start it again.
+The earlier program belongs to the earlier database: never put one back without
+the other.
+
+```bash
+cd /
+systemctl stop semaphore
+
+# Ansible
+/opt/ansible-venv/bin/pip install --requirement /root/ansible-lab-update/ansible-venv-before-TIME.txt
+chmod -R go+rX /opt/ansible-venv
+
+# Semaphore's configuration
+install -m 0640 -o root -g semaphore /root/ansible-lab-update/semaphore-config-before-TIME.json /etc/semaphore/config.json
+
+# Semaphore and its database: what was changed or run in Semaphore since then is lost
+install -m 0755 /root/ansible-lab-update/semaphore-VERSION-TIME /usr/local/bin/semaphore
+if command -v restorecon >/dev/null; then restorecon -F /usr/local/bin/semaphore; fi
+runuser -u postgres -- dropdb --if-exists semaphore
+runuser -u postgres -- createdb -T template0 -O semaphore semaphore
+runuser -u postgres -- pg_restore --exit-on-error --dbname semaphore < /root/ansible-lab-update/semaphore-db-before-TIME.dump
+
+systemctl start semaphore
+```
+
+## Do: bring earlier machines to the current standard
+
+Machines you added with an earlier release keep working. The update changes
+nothing on them, and their inventory lines and trusted host keys stay. A
+machine that was prepared by hand, or by an earlier copy of the onboarding
+files, can still differ from what the onboarding script sets up today: the
+sudo rule in `/etc/sudoers.d/90-ansible-lab`, the SSH drop-in that keeps
+`svc_ansible` key-only, and authorized keys that are exactly the service key.
+To bring such machines in line, run the one command of
+[Stage 2](stage-2-existing-machines.md) for them. `--keep-password` leaves each
+account's sudo password as it is:
+
+```bash
+bash controller/onboard-target.sh ADMIN@VM_ADDRESS ADMIN@OTHER_ADDRESS --keep-password
+```
+
+For a machine that the inventory lists under the name you gave it at the time,
+it says `Already present as NAME: ...; nothing changed.` and keeps that name,
+and the run ends with `Prepared and in the inventory: ...`. The account's
+authorized keys become exactly the service key, so pass `--extra-key FILE` for
+a key of your own that must stay. Afterwards
+`sudo python3.12 controller/lab-sudo.py` reports that the lab inventory already
+uses your **Target sudo password** key, and **Ping** and **Baseline preview** pass as
+before.
+
+**Files that you filled in** with an earlier release, `~/onboard-new-vm.yaml` for
+new VMs or an `onboard-linux.sh` with your key, still prepare a machine that the
+updated controller accepts. Make them again from this copy of the guide, so that
+new machines get the checks of today:
+[the file for new VMs](stage-3-new-vms-cloud-init.md#do-put-the-service-key-into-cloud-inityaml),
+[the script](stage-2-existing-machines.md#alternative-environment-variables-or-edited-constants).
+
+## What `v1.17.0` changes in the day-to-day jobs
+
+- **Set the sudo password** is new, on the **Baseline** tab and, once you use Prod,
+  on **Prod**. It [sets or renews the password](08-operations.md#set-or-renew-the-sudo-password)
+  of `svc_ansible` on every machine.
+- **Health report** measures every local file system. Before, it looked at `/` and
+  `/var` only, so a full `/boot` or data disk can ask for attention now. With
+  [a setting](settings.md#the-values-you-can-change) it ends in error for a machine
+  that needs attention, and Semaphore sends its alert.
+- **Patch** stops before the next machine when a service that ran before the updates
+  has failed after them.
+
+## What `v1.17.0` changes in the STIG jobs
+
+- **STIG audit ends with what has to be done before an apply** on each machine, and
+  **STIG apply refuses before its first fix** until that is done. It also refuses when
+  the scan before the fixes skipped most of its rules, or when the exceptions file names
+  a rule that the content does not have.
+  [Chapter 9](09-security-benchmarks.md#the-seeded-stig-templates) has the list.
+- **STIG apply runs the fixes twice on Enterprise Linux,** so one job does what took two.
+  Its last message says whether another one would close more.
+- **STIG audit takes a Limit,** so one machine can be scanned again without the others. Its
+  last lines are an overview, one line for each machine, with what opened and closed since
+  the scan before.
+- **On Ubuntu the jobs install `usg` themselves** where Ubuntu Pro is attached.
+- **Ubuntu is scanned with the latest STIG that `usg` lists,** V1R6 with `usg`
+  24.04.9, so the counts differ from earlier reports. Set `stig_usg_profile` to
+  `stig-v1r1` to keep the earlier one.
+- **The findings file** has a new last column, `next_step`. Its first column is
+  headed `vendor_category`, and `category` only after a scan with DISA's file.
+- **`playbooks/stig/audit.yml` and `apply.yml`, run directly,** now write to
+  `stig-reports/<system>/<version>/STAMP/` and use
+  `content/<system>/<version>/tailoring.xml` when it exists. Before, they did
+  neither.
+- **On Enterprise Linux** a scan also installs `openscap-engine-sce`, and on
+  Oracle Linux the kernel package its content looks for.
+
+## Check
+
+The update ends with `Updated to RELEASE_TAG. The readiness check passed.`, with a
+`Note:` after it for anything that is left for you to do, or
+with the readiness checks that already failed before it. The **Task Templates**
+page keeps your existing layout. Check that **Ping** succeeds under **All**.
+[Find the jobs by tab](task-tabs.md) if you organized the project. After
+`update-runtime.sh --apply`, `/usr/local/bin/semaphore version` and
+`/opt/ansible-venv/bin/ansible --version` name the pinned releases, and its
+plan reports nothing to do.
+
+## When it fails
+
+Every stop names its fix; [controller update
+stopped](11-troubleshooting.md#controller-update-stopped) lists the messages
+and next steps.
+
+## Coming from a release before v1.12.0
+
+### The tools' earlier paths
+
+Releases up to `v1.8.0` kept the controller tools in the guide's `scripts/`
+folder; now they are in `controller/`. `scripts/update-controller.sh` and
+`scripts/add-target.sh`, which VMs prepared with an earlier copy still print,
+remain as wrappers that pass their options on.
+
+### The Operations tab
+
+A controller from before this tab existed gets it after its existing tabs,
+with **Health report** and **Reboot one target**. The controller tools that
+came with the same release run from the guide's folder and need nothing from
+the update; only the copy of the service key that Stage 3 uses is yours to
+make, as [Stage 1](stage-1-controller.md#do-save-the-service-key) shows.
+
+### Feature names, tabs and folders
 
 Release `v1.12.0` names what the installer seeds after its feature, gives each
 feature a tab, and keeps each feature's playbooks in a folder of their own. An
@@ -272,12 +489,15 @@ update brings a controller of an earlier release to the same, in place:
   releases put their first tab at the place of Semaphore's own **All** tab,
   and a tab saved there would come before it.
 - **Paths.** The seeded templates are pointed at the new paths after the lab
-  folder holds them. For this release a thin playbook at each earlier path
-  runs the moved one, so a template of yours, or a command you typed, that
-  names an earlier path keeps working. The plan lists such templates under
-  `Templates of yours that name a playbook's earlier path`; change their
-  **Playbook Filename**, because the release after this one removes the thin
-  playbooks.
+  folder holds them. A thin playbook at each earlier path still runs the moved
+  one, so a template of yours, or a command you typed, that names an earlier
+  path keeps working. The plan lists such templates under `Templates of yours
+  that name a playbook's earlier path`; change their **Path to playbook file**,
+  because a later release will remove the thin playbooks.
+- **Logins.** Semaphore lets only an administrator or the project's owner
+  rename the project, and only an administrator rename a user. With another
+  login the plan says which of those names it leaves, and updates everything
+  else.
 - **Your own playbooks.** [`playbooks/site/`](settings.md#your-own-playbooks)
   is the folder for them. One you keep directly in `playbooks/` goes on
   working as it is.
@@ -302,161 +522,37 @@ The service key of a controller installed earlier keeps its comment,
 same either way. Before it changes anything, the update saves the renamed
 objects and every template as they were under `/root/ansible-lab-update/`.
 
-## From one STIG tab to one per system
+Do not undo this one update with `git revert` alone: the revert takes the
+playbooks' new folders out of the lab folder, while the seeded templates go on
+naming them and fail. Get the files back as [above](#do-apply-the-update),
+after the folder's first update by reverting the revert commit, otherwise by
+running the update again.
+
+### From one STIG tab to one per system
 
 Release `v1.7.0` replaced the single **STIG** tab with one tab per system and
-version. An update adds the new tabs and templates and keeps the old STIG
-objects, so nothing you ran disappears; the old templates still work and audit
-every supported system at once. Which old objects a controller has depends on
-the release it was installed from or last updated to: from `v1.6.x`, four STIG
-templates, the **STIG** tab and the **Local SCAP content** variable group; from
-`v1.5.0`, the four templates and the variable group, without a tab; from
-earlier releases, three templates. The plan lists them as replaced. If you
-scanned with a SCAP file of your own, move it into its system's folder, for
-example with
-`mv /opt/ansible-lab/content/U_RHEL_9_V2R9_STIG_SCAP_1-3_Benchmark.xml /opt/ansible-lab/content/rhel/9/`
-as the folder's owner, where the variable group **DISA SCAP file · RHEL 9**
-expects DISA's RHEL 9 benchmark, or edit that group's path. A group seeded
-before this release names the V2R9 file; one seeded now names the folder
-`content/rhel/9`, and the playbook scans with the one benchmark there. Once you have
+version. An update adds the new tabs and templates and keeps what they replace,
+which goes on working: up to four STIG templates, the **STIG** tab and the
+**Local SCAP content** variable group, depending on the release. The plan lists
+them as replaced. If you scanned with a SCAP file of your own, move it into its
+system's folder in `/opt/ansible-lab/content/`, such as `rhel/9/`, as the
+folder's owner; the playbook scans with the one benchmark there. Once you have
 checked the new tabs, delete the old objects with:
 
 ```bash
 sudo bash controller/update-controller.sh --apply --remove-replaced
 ```
 
-It deletes them only after the lab folder holds the new playbooks, and saves
-the templates, the tab, the variable group and their schedules and
-integrations to a root-only file under `/root/ansible-lab-update/` first.
-Deleting a template in Semaphore also deletes its task history, so keep any
-task output you need first; the backup holds settings, not runs. Deleting a
-template would also delete its schedules and integrations, so the update keeps
-any old template that one of them still runs: the plan lists it with each
-schedule's and integration's name, for example `schedule 'nightly audit' (ID 1)
-runs it`. Recreate those on the per-system templates, such as **RHEL 9 · STIG
-audit**, delete them from the old template, and run `--apply --remove-replaced`
-again. The tab and the variable group are deleted only when no other template
-uses them, and a **Local SCAP content** group that you filled in is kept with
-your values; delete it in the UI once you have copied them.
+It deletes them only after the lab folder holds the new playbooks, and first
+saves their settings, schedules and integrations to a root-only file under
+`/root/ansible-lab-update/`. A template's task history goes with it, so keep
+any output you need. A template that a schedule or an integration still runs is
+kept, and the plan names those, for example `schedule 'nightly audit' (ID 1)
+runs it`: recreate them on the per-system templates, such as **RHEL 9 · STIG
+audit**, delete them from the old one, and run the command again. The tab and
+the variable group go only when no other template uses them, and a **Local SCAP
+content** group that you filled in is kept with your values; delete it in the
+UI once you have copied them.
 
 STIG reports from `v1.8.0` on go to one folder per run, named after the
-controller's UTC start time with a trailing `Z`, such as `20261019T061020Z`;
-folders from earlier runs keep their old names.
-
-## Readiness before and after
-
-It runs the readiness check before and after the update. A check that already
-failed before is listed with its fix, and the update still completes; only a
-check that newly fails ends it with an error. On a controller whose UI was
-exposed over HTTPS before 24 September 2026, expect
-`nginx_listens_only_where_expected`: the exposure script then left nginx's
-default site on port 80. Run it again from the new copy, which removes that site
-and keeps your certificate, so the browser's fingerprint does not change:
-
-```bash
-sudo bash controller/expose-semaphore.sh --mode https
-```
-
-On a controller already exposed over HTTPS, or on loopback, this does not
-restart Semaphore, so running tasks continue.
-
-## Do: update the Ansible runtime and Semaphore's SSH settings
-
-Two things live outside the lab folder and the Semaphore project, so the
-update tool leaves them alone. It ends its plan and its update by naming them
-when they are older than this copy:
-
-```text
-Also older than this copy of the guide, and left alone by update-controller.sh:
-  Ansible runtime /opt/ansible-venv: 2.20.8 installed, 2.21.4 pinned
-  SSH connection reuse for Semaphore jobs: not set
-To see and apply those: sudo bash controller/update-runtime.sh
-```
-
-- **The Ansible runtime.** Releases `v1.1.0` and `v1.2.0` installed ansible-core
-  2.20.8, and every later release 2.21.4. The 2.20 line has had security fixes
-  only since 2 November 2026.
-- **SSH connection reuse.** A controller installed before `v1.8.0` keeps its
-  `/etc/semaphore/config.json`, whose `ANSIBLE_SSH_ARGS` lacks the connection
-  reuse that the lab's `ansible.cfg` gives terminal runs, so every task of a
-  Semaphore job opens a new SSH login. In the test, **Baseline preview** against
-  four targets went from 19 to 14.5 seconds with it.
-
-[`controller/update-runtime.sh`](../controller/update-runtime.sh) updates both.
-Without options it shows its plan and changes nothing:
-
-```bash
-sudo bash controller/update-runtime.sh
-sudo bash controller/update-runtime.sh --apply
-```
-
-`--apply` stops Semaphore, installs the versions that
-[`requirements-controller.txt`](../requirements-controller.txt) pins into
-`/opt/ansible-venv` in place, adds the reuse to `ANSIBLE_SSH_ARGS`, starts
-Semaphore again and runs the readiness check. It ends with `Updated. The
-readiness check passed.`, and Semaphore was down for a few seconds in the test.
-It changes only what its plan lists and keeps packages you added to the virtual
-environment. A second run reports `Nothing to do: both match this copy of the
-guide.` While a Semaphore task runs it stops and changes nothing, because
-stopping Semaphore stops that task: run it when no task is running, or add
-`--force`.
-
-It does not change Semaphore itself or PostgreSQL. Every release so far
-installs Semaphore 2.19.12 and PostgreSQL 16, so those are already the versions
-this copy names.
-
-Before it changes anything, it saves two root-only files under
-`/root/ansible-lab-update/`: the list of installed packages,
-`ansible-venv-before-TIME.txt`, and the configuration as it was,
-`semaphore-config-before-TIME.json`, which holds Semaphore's secrets. If the
-installation fails, it installs the saved versions again by itself. To go back
-later, while no task runs:
-
-```bash
-sudo systemctl stop semaphore
-sudo /opt/ansible-venv/bin/pip install --requirement /root/ansible-lab-update/ansible-venv-before-TIME.txt
-sudo install -m 0640 -o root -g semaphore /root/ansible-lab-update/semaphore-config-before-TIME.json /etc/semaphore/config.json
-sudo systemctl start semaphore
-```
-
-## Do: bring earlier machines to the current standard
-
-Machines you added with an earlier release keep working. The update changes
-nothing on them, and their inventory lines and trusted host keys stay. A
-machine that was prepared by hand, or by an earlier copy of the onboarding
-files, can still differ from what the onboarding script sets up today: the
-sudo rule in `/etc/sudoers.d/90-ansible-lab`, the SSH drop-in that keeps
-`svc_ansible` key-only, and authorized keys that are exactly the service key.
-To bring such machines in line, run the one command of
-[Stage 2](stage-2-existing-machines.md) for them. `--keep-password` leaves each
-account's sudo password as it is:
-
-```bash
-bash controller/onboard-target.sh ADMIN@VM_ADDRESS ADMIN@OTHER_ADDRESS --keep-password
-```
-
-For a machine that the inventory lists under the name you gave it at the time,
-it says `Already present as NAME: ...; nothing changed.` and keeps that name,
-and the run ends with `Prepared and in the inventory: ...`. The account's
-authorized keys become exactly the service key, so pass `--extra-key FILE` for
-a key of your own that must stay. Afterwards
-`sudo python3.12 controller/lab-sudo.py` reports that the lab inventory already
-uses your **Target sudo password** key, and **Ping** and **Baseline preview** pass as
-before.
-
-## Check
-
-The update ends with `Updated to RELEASE_TAG. The readiness check passed.`, or
-with the readiness checks that already failed before it. The **Task Templates**
-page keeps your existing layout. Check that **Ping** succeeds under **All**.
-[Find the jobs by tab](task-tabs.md) if you organized the project. After
-`update-runtime.sh --apply`, `/opt/ansible-venv/bin/ansible --version` names
-the pinned ansible-core, and its plan reports nothing to do. On a controller updated from
-`v1.6.x`, the old **STIG** tab stays until you remove it; older controllers
-keep their old STIG templates under **All**.
-
-## When it fails
-
-Every stop names its fix; [controller update
-stopped](11-troubleshooting.md#controller-update-stopped) lists the messages
-and next steps.
+controller's UTC start time, such as `20261019T061020Z`.

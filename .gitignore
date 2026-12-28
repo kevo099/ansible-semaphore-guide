@@ -21,6 +21,8 @@ id_ed25519*
 *.pub
 known_hosts*
 *password*
+# This playbook sets a password and holds none.
+!playbooks/operations/password.yml
 *secret*
 config.json
 reports/

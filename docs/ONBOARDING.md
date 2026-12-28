@@ -26,7 +26,7 @@ config:
 flowchart TD
     vm(["A Linux machine to manage"]) --> sys{"A system the<br/>guide supports?"}
     sys -- "no" --> stop(["Not covered by the guide"])
-    sys -- "Ubuntu 24.04, or RHEL,<br/>AlmaLinux, Rocky 9" --> ctl{"A controller from<br/>the guide's installer?"}
+    sys -- "Ubuntu 24.04, or RHEL,<br/>AlmaLinux, Oracle, Rocky 9" --> ctl{"A controller from<br/>the guide's installer?"}
     ctl -- "no: a fresh<br/>Ubuntu 24.04 VM" --> ub["Stage 1, in the guide's folder:<br/>bash controller/<br/>install-controller.sh<br/>--plan, then the same<br/>with sudo and --apply"]
     ctl -- "no: a fresh<br/>EL 9.4+ VM" --> el["Stage 1, in the guide's folder:<br/>bash controller/<br/>install-controller-<br/>el9.sh --plan, then the<br/>same with sudo and --apply"]
     ctl -- "yes" --> key
@@ -61,11 +61,12 @@ flowchart TD
     same -- "yes, the default" --> ks["On the controller, once:<br/>sudo python3.12<br/>controller/lab-sudo.py.<br/>Or in the UI: Key Store,<br/>Target sudo password, Login with<br/>password, Username empty,<br/>then Inventory file,<br/>Sudo Credentials"]
     same -- "no, one per target" --> vault["In /opt/ansible-lab:<br/>ansible-vault create<br/>inventories/host_vars/<br/>HOST.yml. Lab vault<br/>password on every<br/>template's Vaults"]
     ks --> ping
-    vault --> ping["Checks → Ping, then<br/>Baseline → Baseline<br/>preview, each for every<br/>host in the lab group"]
+    vault --> ping["Checks → Ping for every<br/>host in the lab group, then<br/>Baseline → Baseline preview<br/>for the new one"]
     ping --> res{"Both succeed<br/>for the new host?"}
     res -- "no" --> fix["Fix what it names:<br/>Stage 4, When a<br/>step fails"]
     fix --> ping
     res -- "yes" --> done(["Onboarded"])
+    done -- "a server that<br/>people use" --> prod["Move it to Prod before a<br/>scheduled Lab job runs:<br/>python3.12 -I controller/<br/>move-target.py. Set up<br/>Prod once, beforehand"]
     done -.-> more["Go further: Health report<br/>on the Checks tab,<br/>the runbooks, the lessons,<br/>recovery, patching, STIG"]
 ```
 
@@ -75,7 +76,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | Plan, and create the controller VM | [Stage 0](stage-0-plan.md) | Your hypervisor or cloud | The VM's own checks pass, and you can log in as its administrator. |
 | Or let a new controller VM install itself | [First boot](first-boot-controller.md) | Where you create the VM | `first-boot: RESULT: OK` in `/var/log/ansible-guide-first-boot.log`; skip **Install the controller**. |
-| Install the controller | [Stage 1](stage-1-controller.md#do-install-with-the-installer) | The controller VM | The readiness report says `"passed": true`, and Semaphore lists 24 templates on nine feature tabs. |
+| Install the controller | [Stage 1](stage-1-controller.md#do-install-with-the-installer) | The controller VM | The readiness report says `"passed": true`, and Semaphore lists 29 templates on ten feature tabs. |
 | Check the service key copy | [Stage 1](stage-1-controller.md#do-save-the-service-key) | The controller | `~/svc_ansible.pub`, which the installer leaves, holds one line starting with `ssh-rsa`. |
 | Prepare a machine that exists, in one command | [Stage 2](stage-2-existing-machines.md#do-onboard-it-in-one-command-from-the-controller) | The controller, as your administrator, without `sudo` | `Prepared and in the inventory: ADMIN@ADDRESS`; the machine is also added, so skip **Add the target**. |
 | Or prepare it another way | [Stage 2](stage-2-existing-machines.md) | The machine, as root; or the controller for the playbook | `RESULT: OK` after the `name=`, `address=`, `group=` and `fingerprint=` lines; from the playbook, a whole `add-target.sh` command. |
@@ -83,6 +84,7 @@ flowchart TD
 | Add the target | [Stage 4](stage-4-add-target-first-job.md#do-add-the-target-with-add-targetsh) | The controller, in the guide's folder | `Added NAME ... and trusted its verified host key`, or `Already present` on a repeat. Not needed after the one command. |
 | Give Semaphore the sudo password | [Stage 4](stage-4-add-target-first-job.md#do-give-semaphore-the-sudo-password) | The controller, `sudo python3.12 controller/lab-sudo.py`, once per password; or Semaphore's UI | `Stored the targets' sudo password as the key 'Target sudo password' ...`; the **Inventory file** shows **Target sudo password** as its **Sudo Credentials**. |
 | Verify | [Stage 4](stage-4-add-target-first-job.md#do-run-ping-and-baseline-preview) | Semaphore, the **Checks** and **Baseline** tabs | **Ping** and **Baseline preview** succeed for the new host. |
+| Move a machine that people use to Prod | [Lab, Prod and All](inventory-environments.md#move-one-machine), set up once before | The controller, as the lab folder's owner | `Moved.`, and **Prod · Baseline preview** succeeds for it. |
 
 Whoever controls a machine controls what it prints, so the files that run on
 it print data, and only `add-target.sh`, reviewed code on the controller, acts
@@ -108,7 +110,8 @@ the layers: network, SSH, sudo, then Semaphore.
 | [`onboard/inventory-info.sh`](../onboard/inventory-info.sh) | A prepared machine, read-only | 2 and 3 |
 | [`controller/add-target.sh`](../controller/add-target.sh) | The controller | 4 |
 | [`controller/lab-sudo.py`](../controller/lab-sudo.py) | The controller | 4 |
-| [`controller/remove-target.sh`](../controller/remove-target.sh) | The controller | Retiring a target |
+| [`controller/setup-inventories.py`](../controller/setup-inventories.py), [`controller/move-target.py`](../controller/move-target.py) | The controller | After 4: Lab and Prod |
+| [`controller/remove-target.sh`](../controller/remove-target.sh) | The controller | Retiring a target, from Lab or Prod |
 | [`platforms/azure/`](../platforms/azure/README.md) | Your workstation | Azure VMs |
 
 Worked platforms: [Proxmox VE](platform-proxmox.md) and

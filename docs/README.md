@@ -22,11 +22,12 @@ from one file, which the page fills in.
 
 ## Runbooks
 
-[Runbooks: common tasks](runbooks.md): onboard one or several machines,
-pre-deploy a batch of VMs from a Proxmox template, give or change the sudo
-password, check every machine's health, reboot one target, retire a target,
-recover from a rebuilt target or controller, update the controller, read a
-target's values again, and unlock `svc_ansible` after hardening.
+[Runbooks: common tasks](runbooks.md): onboard one or several machines, take a new Azure
+VM to Prod, pre-deploy a batch of VMs from a Proxmox template, give or change the sudo
+password, check every machine's health and get a message, patch every week, reboot one
+target, retire a target, harden machines with the vendor's STIG, recover from a rebuilt
+target or controller, what to do when an administrator leaves, update the controller, read
+a target's values again, and unlock `svc_ansible` after hardening.
 
 [Lab, Prod and All](inventory-environments.md) explains the optional
 inventory selector, how to move a host and how to recover an interrupted move.
@@ -45,6 +46,7 @@ inventory selector, how to move a host and how to recover an interrupted move.
 | [5](05-cli-lessons.md) | Run, inspect and change the playbooks from the terminal |
 | [6](06-semaphore.md) | Semaphore's project, keys, inventory and templates |
 | [7](07-git-and-vscode.md) | Git and VS Code |
+| [7b](team-playbooks.md) | Run a playbook another team maintains |
 | [8](08-operations.md) | Patching and daily operations |
 | [9](09-security-benchmarks.md) | Optional CIS and STIG practice |
 | [10](10-recovery.md) | Backup, restore and rebuild |

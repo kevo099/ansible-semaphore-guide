@@ -4,14 +4,16 @@
 # Usage: sudo bash controller/remove-target.sh --name NAME [--lab-dir /opt/ansible-lab] \
 #            [--known-hosts /etc/semaphore/known_hosts] [--keep-key]
 #
-# NAME is the inventory name add-target.sh added, such as lab-alma. The script removes
-# only a line of the form add-target.sh writes, NAME ansible_host=ADDRESS; it refuses a
-# group's name, a name listed more than once and a line with other settings, which
-# are for editing by hand. It keeps the inventory as it was beside it, as
-# lab.ini.before-remove-NAME.TIME.bak, and removes every key line that known-hosts
-# holds for ADDRESS, plain or hashed, unless --keep-key is given or another inventory
-# host uses the same address. A line that names ADDRESS among other hosts, as a
-# pattern or with a marker such as @revoked is never edited: the script refuses.
+# NAME is the inventory name add-target.sh added, such as lab-alma. The script looks for
+# it in lab.ini, then in prod.ini, so a machine that was moved to Prod is retired from there.
+# It removes only a line of the form add-target.sh writes, NAME ansible_host=ADDRESS; it
+# refuses a group's name, a name listed more than once and a line with other settings,
+# which are for editing by hand. It keeps the inventory as it was beside it, as
+# lab.ini.before-remove-NAME.TIME.bak or prod.ini.before-remove-NAME.TIME.bak, and removes
+# every key line that known-hosts holds for ADDRESS, plain or hashed, unless --keep-key is
+# given or another inventory host uses the same address. A line that names ADDRESS among
+# other hosts, as a pattern or with a marker such as @revoked is never edited: the script
+# refuses.
 #
 # Both files are replaced whole, with their owner, group and mode, so the service can
 # still read known-hosts, and without the .old copy that ssh-keygen -R leaves. If a
@@ -83,7 +85,7 @@ if [[ $lab_owner == UNKNOWN || $(stat -c %U -- "$inventory") != "$lab_owner" ]];
 fi
 in_lab() { if [[ $lab_owner == root ]]; then "$@"; else runuser -u "$lab_owner" -- "$@"; fi; }
 
-# Reject Prod names and interrupted moves before touching Lab or SSH trust.
+# Check Lab and Prod together, and stop at an interrupted move, before touching either or SSH trust.
 prod=$inventory_dir/prod.ini
 pending=$inventory_dir/.move-pending
 if [[ -e $prod || -L $prod || -e $pending || -L $pending || -d $inventory_dir/all ]]; then
@@ -91,16 +93,9 @@ if [[ -e $prod || -L $prod || -e $pending || -L $pending || -d $inventory_dir/al
   here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   python=python3.12
   command -v "$python" >/dev/null || python=python3
-  in_lab "$python" -I "$here/move-target.py" guard --lab-dir "$lab_dir" --name "$name"
+  # This script opens the helper: the lab folder's owner cannot read another administrator's home.
+  in_lab "$python" -I - guard --lab-dir "$lab_dir" < "$here/move-target.py"
 fi
-
-# Editors do not take the helpers' locks. Never apply an old line number after a manual edit.
-original_inventory=$(in_lab sha256sum -- "$inventory")
-original_trust=$(sha256sum -- "$known_hosts")
-verify_inventory() {
-  [[ ! -L $inventory && $(in_lab sha256sum -- "$inventory") == "$original_inventory" ]] ||
-    { echo 'Inventory changed during removal. Review the latest file and retry.'; exit 1; }
-}
 
 # Read sections as Ansible does: [NAME], [NAME:vars] and [NAME:children] headers, with
 # surrounding spaces allowed. A line under :children names a group, and one under :vars
@@ -115,15 +110,34 @@ sections='
   }
   $1 ~ /^[#;]/ {next}'
 # Compare whole fields as text, as add-target.sh does: a dot in the name is not a wildcard.
-found=$(awk -v n="$name" 'BEGIN {kind = "hosts"}'"$sections"'
+# Prints "group", or "host" and the numbers of the lines that list it, if any.
+look_up() {
+  awk -v n="$name" 'BEGIN {kind = "hosts"}'"$sections"'
     $1 == (n "") {if (kind == "children") group = 1; else if (kind == "hosts") lines = lines " " NR}
-    END {print ((group || (n in headers) || n == "all" || n == "ungrouped") ? "group" : "host") lines}' "$inventory")
+    END {print ((group || (n in headers) || n == "all" || n == "ungrouped") ? "group" : "host") lines}' "$1"
+}
+# A machine that was moved to Prod is retired from there: no job reaches it afterwards.
+looked_in=$inventory
+if [[ -f $prod && $(look_up "$inventory") == host ]]; then
+  looked_in+=" or $prod"
+  inventory=$prod
+fi
+
+# Editors do not take the helpers' locks. Never apply an old line number after a manual edit.
+original_inventory=$(in_lab sha256sum -- "$inventory")
+original_trust=$(sha256sum -- "$known_hosts")
+verify_inventory() {
+  [[ ! -L $inventory && $(in_lab sha256sum -- "$inventory") == "$original_inventory" ]] ||
+    { echo 'Inventory changed during removal. Review the latest file and retry.'; exit 1; }
+}
+
+found=$(look_up "$inventory")
 if [[ $found == group* ]]; then
   echo "$name is the name of an inventory group, not of a host; nothing changed."; exit 1
 fi
 read -r -a numbers <<< "${found#host}"
 if [[ ${#numbers[@]} -eq 0 ]]; then
-  echo "$name is not in $inventory; nothing changed."; exit 0
+  echo "$name is not in $looked_in; nothing changed."; exit 0
 fi
 if [[ ${#numbers[@]} -gt 1 ]]; then
   echo "$inventory lists $name on ${#numbers[@]} lines; remove it by hand instead."; exit 1
@@ -282,3 +296,7 @@ done
 [[ ${#kept_vars[@]} -eq 0 ]] ||
   echo "Kept the variables of $name, which a later host of that name would get: ${kept_vars[*]}"
 echo "Only the controller changed: $name itself still has the svc_ansible account, its authorized keys, its sudo rule and its SSH drop-in."
+# A cloud often gives the address of a deleted machine to the next new one. The one command of
+# Stage 2 logs in with the known hosts of whoever runs it, which this script leaves alone.
+[[ $keep_key == yes || -n $sharer ]] ||
+  echo "If another machine gets $address, forget the old key in your own account as well, without sudo: ssh-keygen -R $address"

@@ -8,6 +8,7 @@
 # Expects: stig_phase, stig_profile_el, stig_usg_profile,
 # stig_fetch_remote_resources, stig_remote_dir, stig_fetch_dir,
 # stig_content_file, stig_content_profile, stig_tailoring_file, stig_report_folder.
+# Leaves stig_report, what the scan found; stig-apply.yml decides on it before the fixes.
 - name: Note whether this scan uses a local SCAP content file or an exceptions file
   ansible.builtin.set_fact:
     stig_local_content: "{{ stig_content_file | default('') | length > 0 }}"
@@ -17,15 +18,21 @@
     stig_content_source: >-
       {{ stig_content_file if stig_content_file | default('') is abs
          else (ansible_search_path[0] | dirname | dirname) ~ '/' ~ stig_content_file | default('') }}
-    # Without stig_tailoring_file, a per-system playbook uses tailoring.xml in its
-    # system's content folder when that file exists; it fits the vendor's content only.
+    # Without stig_tailoring_file, each host uses the file of its own, tailoring-NAME.xml, or
+    # tailoring.xml, whichever of them exists first in its system's content folder. They fit
+    # the vendor's content only.
     stig_tailoring_source: >-
       {{ (stig_tailoring_file if stig_tailoring_file is abs
           else (ansible_search_path[0] | dirname | dirname) ~ '/' ~ stig_tailoring_file)
          if stig_tailoring_file | default('') | length > 0
-         else ((ansible_search_path[0] | dirname | dirname) ~ '/content/' ~ stig_report_folder ~ '/tailoring.xml'
-               if stig_report_folder | default('') | length > 0 and stig_content_file | default('') | length == 0
+         else ((stig_own_exceptions if stig_own_exceptions is exists
+                else (stig_own_exceptions | dirname) ~ '/tailoring.xml')
+               if stig_content_file | default('') | length == 0
                else '') }}
+  vars:
+    stig_own_exceptions: >-
+      {{ (ansible_search_path[0] | dirname | dirname) ~ '/content/' ~ stig_report_folder
+         ~ '/tailoring-' ~ inventory_hostname ~ '.xml' }}
 
 - name: Check the local content file and its profile on the controller
   when: stig_local_content
@@ -74,7 +81,8 @@
              else 'stig_content_profile is not a full profile ID. ' }}
         stig_content_problem: >-
           {{ ('The folder ' ~ stig_content_file ~ ' holds '
-              ~ ('no DISA benchmark, a file whose name ends in _Benchmark.xml. '
+              ~ ('no DISA benchmark, a file whose name ends in _Benchmark.xml. DISA publishes one for '
+                 ~ 'RHEL 9, Oracle Linux 9 and Ubuntu 24.04; audit any other system without a file. '
                  if stig_content_names | length == 0
                  else stig_content_names | length ~ ' DISA benchmarks (' ~ stig_content_names | join(', ')
                       ~ '); keep the one to scan with. '))
@@ -146,7 +154,7 @@
              else ('Its profile ID ' ~ stig_tailoring_seen.profile_id ~ ' is not a full XCCDF profile ID.'
                    if not stig_tailoring_id_ok
                    else ('This run uses the Ubuntu Security Guide profile ' ~ stig_usg_profile
-                         ~ ', and an exceptions file is only checked against its STIG profile, disa_stig.'
+                         ~ ', and an exceptions file is only checked against its STIG profile.'
                          if stig_tailoring_base | length == 0
                          else ('Its profile ' ~ stig_tailoring_seen.profile_id ~ ' extends '
                                ~ stig_tailoring_seen.extends ~ ', and this run scans with '
@@ -156,13 +164,14 @@
              if stig_tailoring_read.rc == 0 and stig_tailoring_read.stdout.startswith('{')
              else {'profile_id': '', 'extends': ''} }}
         # Ubuntu's usg takes the profile from the file instead of a name, so the file must
-        # extend the STIG profile, which usg calls disa_stig, stig or stig-v1r1. With any
-        # other usg profile the base is unknown and the file is refused.
+        # extend the STIG profile, which usg calls disa_stig, stig or stig-v1r6, and which
+        # a run without a name uses. With any other usg profile the base is unknown and the
+        # file is refused.
         stig_tailoring_base: >-
           {{ stig_content_profile if stig_local_content
              else (stig_profile_el if ansible_facts['os_family'] == 'RedHat'
                    else ('xccdf_org.ssgproject.content_profile_stig'
-                         if stig_usg_profile is match('^(disa_stig|stig|stig-v[0-9]+r[0-9]+)$') else '')) }}
+                         if stig_usg_profile is match('^(disa_stig|stig|stig-v[0-9]+r[0-9]+)?$') else '')) }}
 
     - name: Keep what the exceptions file says for the scan and its report
       ansible.builtin.set_fact:
@@ -176,8 +185,8 @@
           leaves out {{ stig_tailoring.left_out_count }} rule(s) or group(s), sets
           {{ stig_tailoring.values_set }} value(s) and refines
           {{ stig_tailoring_refined | length }} rule(s).{{ stig_tailoring_left_out }}{{ stig_tailoring_refined_note }}
-          What it leaves out is neither scanned nor fixed in this run; record who
-          accepted each exception.
+          What it leaves out is neither scanned nor fixed in this run, unless an ID matches
+          no rule, which the log says after the scan; record who accepted each exception.
       vars:
         # An XCCDF ID is xccdf_NAMESPACE_rule_NAME; only that prefix is cut, so a
         # name that itself contains _rule_ or _group_ stays whole.
@@ -201,9 +210,27 @@
          else (stig_content_profile if stig_local_content else stig_profile_el) }}
     stig_tailoring_remote: "{{ stig_remote_dir ~ '/tailoring.xml' if stig_tailored else '' }}"
 
+- name: Look for the kernel package that Oracle's STIG content asks for
+  ansible.builtin.command:
+    argv: [rpm, -q, --queryformat, '%{NAME}\n', kernel, kernel-uek]
+  register: stig_oracle_kernel
+  changed_when: false
+  failed_when: false
+  when:
+    - ansible_facts['distribution'] == 'OracleLinux'
+    - not stig_local_content
+
+# openscap-engine-sce runs the checks that the content has as scripts only. Oracle's content
+# takes a machine for one with a kernel when the package kernel or kernel-uek is installed.
+# Oracle's cloud image has neither, only their -core part, and the scan then skips most of
+# its rules. The package of the running version adds the name and no newer kernel.
 - name: Install the vendor SCAP scanner and content on Enterprise Linux
   ansible.builtin.dnf:
-    name: "{{ ['openscap-scanner'] + ([] if stig_local_content else ['scap-security-guide']) }}"
+    name: >-
+      {{ ['openscap-scanner'] + ([] if stig_local_content else ['scap-security-guide', 'openscap-engine-sce'])
+         + ([('kernel-uek-' if 'uek' in ansible_facts['kernel'] else 'kernel-') ~ ansible_facts['kernel']]
+            if stig_oracle_kernel.stdout_lines is defined
+            and not stig_oracle_kernel.stdout_lines | intersect(['kernel', 'kernel-uek']) else []) }}
     state: present
     lock_timeout: 600
   when: ansible_facts['os_family'] == 'RedHat'
@@ -219,35 +246,75 @@
     - ansible_facts['os_family'] == 'Debian'
     - stig_local_content
 
-- name: Look for the Ubuntu Security Guide command
-  ansible.builtin.command:
-    argv: [which, usg]
-  register: stig_usg_present
-  changed_when: false
-  failed_when: false
+- name: Prepare the Ubuntu Security Guide scan
   when:
     - ansible_facts['os_family'] == 'Debian'
     - not stig_local_content
+  block:
+    - name: Look for the Ubuntu Security Guide command
+      ansible.builtin.command:
+        argv: [which, usg]
+      register: stig_usg_present
+      changed_when: false
+      failed_when: false
 
-- name: Explain the Ubuntu prerequisite instead of attaching a subscription
-  ansible.builtin.assert:
-    that:
-      - stig_usg_present.rc == 0
-    fail_msg: >-
-      usg is not installed on {{ inventory_hostname }}. Attach Ubuntu Pro with
-      your own account, then run: sudo pro enable usg && sudo apt-get install -y usg.
-      This lesson never handles subscription tokens.
-    quiet: true
-  when:
-    - ansible_facts['os_family'] == 'Debian'
-    - not stig_local_content
+    # Where Ubuntu Pro is attached already, as in Azure's Pro image, Canonical's own command
+    # brings the tool, as dnf brings the scanner on Enterprise Linux.
+    - name: Look whether Ubuntu Pro is attached
+      ansible.builtin.command:
+        argv: [pro, api, u.pro.status.is_attached.v1]
+      register: stig_pro
+      changed_when: false
+      failed_when: false
+      when: stig_usg_present.rc != 0
+
+    - name: Install the Ubuntu Security Guide on an attached machine
+      ansible.builtin.shell: |
+        export DEBIAN_FRONTEND=noninteractive
+        pro enable usg --assume-yes || test $? = 2
+        apt-get -q -y -o DPkg::Lock::Timeout=600 install usg
+      register: stig_usg_installed
+      changed_when: true
+      when:
+        - stig_usg_present.rc != 0
+        - "'\"is_attached\": true' in stig_pro.stdout"
+
+    - name: Explain the Ubuntu prerequisite instead of attaching a subscription
+      ansible.builtin.assert:
+        that:
+          - stig_usg_present.rc == 0 or stig_usg_installed is changed
+        fail_msg: >-
+          {{ inventory_hostname }} has no usg and is not attached to Ubuntu Pro. Attach it with your own
+          account, sudo pro attach, on Azure as docs/platform-azure.md shows; this job then installs usg
+          itself. It never handles subscription tokens.
+        quiet: true
+
+    # Canonical adds a newer STIG release beside the earlier one, and the name disa_stig
+    # stays with the first, V1R1. This list has the latest release only.
+    - name: Ask usg for its latest STIG release
+      ansible.builtin.command:
+        argv: [usg, list, --machine-readable]
+      register: stig_usg_list
+      changed_when: false
+      failed_when: false
+
+    # A line starts with ID:stig:STIG:ubuntu2404:V1R6:BENCHMARK:Latest stable. An earlier
+    # usg has no such list, and disa_stig is then its only STIG.
+    - name: Choose the usg profile this run scans with
+      ansible.builtin.set_fact:
+        stig_usg_chosen: "{{ stig_usg_profile or (stig_usg_latest + ['disa_stig']) | first }}"
+      vars:
+        stig_usg_latest: >-
+          {{ stig_usg_list.stdout_lines | default([])
+             | select('match', '^[^:]+:stig:STIG:[^:]*:[^:]*:[^:]*:Latest stable:')
+             | map('regex_replace', ':.*$', '') | list }}
 
 # Each distribution packages its own data stream; never point one at another's content.
 - name: Choose the vendor STIG data stream for this Enterprise Linux release
   ansible.builtin.set_fact:
     stig_datastream: >-
       /usr/share/xml/scap/ssg/content/ssg-{{ {'RedHat': 'rhel9', 'AlmaLinux': 'almalinux9',
-      'Rocky': 'rl9'}[ansible_facts['distribution']] }}-ds.xml
+      'Rocky': 'rl9', 'OracleLinux': 'ol9'}[ansible_facts['distribution']] }}-ds.xml
   when:
     - ansible_facts['os_family'] == 'RedHat'
     - not stig_local_content
@@ -280,6 +347,7 @@
 
 # The content's own platform checks decide applicability: a benchmark written
 # for another system reports its rules as notapplicable instead of failing them.
+# A scan that did not end with 0 or 2 is explained below, here and for the vendor's content.
 - name: Scan against the profile in the local content file
   ansible.builtin.command:
     argv: >-
@@ -291,7 +359,7 @@
             stig_remote_dir ~ '/content.xml'] }}
   register: stig_scan_local
   changed_when: false
-  failed_when: stig_scan_local.rc not in [0, 2]
+  failed_when: false
   when: stig_local_content
 
 # oscap returns 2 when at least one rule failed; only 1 is a scanner error.
@@ -307,17 +375,38 @@
             stig_datastream] }}
   register: stig_scan_el
   changed_when: false
-  failed_when: stig_scan_el.rc not in [0, 2]
+  failed_when: false
   when:
     - ansible_facts['os_family'] == 'RedHat'
     - not stig_local_content
+
+- name: Explain a scan that did not end as it should
+  ansible.builtin.fail:
+    msg: "{{ stig_ended if stig_scan_rc == -9 else stig_broke }}"
+  vars:
+    stig_scan_done: "{{ stig_scan_local if stig_local_content else stig_scan_el }}"
+    stig_scan_rc: "{{ stig_scan_done.rc | default(0) }}"
+    stig_ended: >-
+      The system ended the scanner on {{ inventory_hostname }} before it was through, with signal 9. Most often
+      memory ran out; sudo journalctl -k | grep -i 'out of memory' shows it on that machine. Give it more
+      memory, or run this when less is in use.{{ ' ' ~ stig_slow_rules if stig_local_content else '' }}
+    # The end of what it said, where the reason is, without the results of the rules above it.
+    stig_broke: >-
+      The scanner ended with an error on {{ inventory_hostname }}, exit status {{ stig_scan_rc }}. This scan changed
+      nothing. It said: {{ (stig_scan_done.stderr_lines | default([]) | join(' '))[-800:] or 'nothing; look for a full disk' }}
+    stig_slow_rules: >-
+      DISA's profile xccdf_mil.disa.stig_profile_Disable_Slow_Rules, as stig_content_profile, leaves
+      out the rules that need most of it.
+  when:
+    - ansible_facts['os_family'] == 'RedHat' or stig_local_content
+    - stig_scan_rc | int not in [0, 2]
 
 # With a tailoring file, usg takes the profile from the file instead of a name.
 - name: Scan Ubuntu with the Ubuntu Security Guide STIG profile
   ansible.builtin.command:
     argv: >-
       {{ ['usg', 'audit']
-         + (['--tailoring-file', stig_tailoring_remote] if stig_tailored else [stig_usg_profile])
+         + (['--tailoring-file', stig_tailoring_remote] if stig_tailored else [stig_usg_chosen])
          + ['--results-file', stig_remote_dir ~ '/' ~ stig_phase ~ '.xml',
             '--html-file', stig_remote_dir ~ '/' ~ stig_phase ~ '.html'] }}
   register: stig_scan_usg
@@ -341,7 +430,7 @@
       - stig_results_file.stat.size > 0
     fail_msg: >-
       The vendor scanner produced no results on {{ inventory_hostname }}.
-      {{ ('usg audit ' ~ stig_usg_profile ~ ' exited ' ~ stig_scan_usg.rc ~ '. If it rejected the profile, '
+      {{ ('usg audit ' ~ stig_usg_chosen ~ ' exited ' ~ stig_scan_usg.rc ~ '. If it rejected the profile, '
           ~ 'run usg list on the target to see the profile IDs it accepts. The end of its output: '
           ~ (stig_usg_output or 'none'))
          if stig_scan_usg.rc is defined else 'Rerun with -v to see the scanner output.' }}
@@ -361,15 +450,21 @@
     - xml
     - html
 
-# The summarizer also writes every rule that still needs a reader to a CSV file
-# next to the fetched report, with its category, STIG ID and rule ID.
+# The summarizer also writes every rule that still needs a reader to a CSV file next to
+# the fetched report, with its rating, STIG ID, rule ID and next step. After the fixes it
+# also reads the scan before them and what oscap recorded in between; usg records nothing,
+# and the summarizer passes over the missing file.
 - name: Summarize the fetched XCCDF result on the controller
   ansible.builtin.command:
     argv: >-
       {{ ['/usr/bin/python3', (ansible_search_path[0] | dirname | dirname) ~ '/scripts/summarize_xccdf.py',
-          stig_fetch_dir ~ '/' ~ inventory_hostname ~ '/' ~ stig_phase ~ '.xml',
-          '--findings', stig_fetch_dir ~ '/' ~ inventory_hostname ~ '/' ~ stig_phase ~ '-findings.csv']
-         + (['--tailoring', stig_tailoring_source] if stig_tailored else []) }}
+          stig_host_dir ~ '/' ~ stig_phase ~ '.xml', '--findings', stig_host_dir ~ '/' ~ stig_phase ~ '-findings.csv',
+          '--summary', stig_host_dir ~ '/' ~ stig_phase ~ '-summary.json']
+         + (['--tailoring', stig_tailoring_source] if stig_tailored else [])
+         + (['--before', stig_host_dir ~ '/before.xml', '--fixes', stig_host_dir ~ '/remediate.xml',
+             '--fixes', stig_host_dir ~ '/remediate-again.xml'] if stig_phase == 'after' else []) }}
+  vars:
+    stig_host_dir: "{{ stig_fetch_dir }}/{{ inventory_hostname }}"
   register: stig_summary
   changed_when: false
   failed_when: false
@@ -379,14 +474,27 @@
 # The summarizer prints its JSON and exits 0, or exits 2 after printing it when
 # error or unknown outcomes exist. Python also exits 2 with no output when the
 # script is missing, so the output must start like JSON before it is parsed.
+- name: Keep what the scan found for the messages below and the checks before the fixes
+  ansible.builtin.set_fact:
+    stig_report: >-
+      {{ (stig_summary.stdout | from_json)
+         if (stig_summary.rc in [0, 2] and stig_summary.stdout.startswith('{')) else {} }}
+
 - name: Report the scan outcome counts for phase {{ stig_phase }}
   ansible.builtin.debug:
     msg: >-
-      {{ (stig_summary.stdout | from_json)
-         if (stig_summary.rc in [0, 2] and stig_summary.stdout.startswith('{'))
+      {{ (inventory_hostname ~ ': ' ~ stig_outcomes.fail ~ ' of ' ~ stig_report.selected_result_instances ~ ' rules fail, '
+          ~ stig_outcomes.pass ~ ' pass, ' ~ stig_outcomes.notapplicable ~ ' do not apply, ' ~ stig_outcomes.notchecked
+          ~ ' are not checked.' ~ stig_changed ~ ' Everything the summary counts is in ' ~ stig_phase ~ '-summary.json, beside the report.')
+         if stig_report
          else 'Summary unavailable; read the HTML report. ' ~ stig_summary_older
               ~ (stig_summary.stderr or stig_summary.msg | default('')) }}
   vars:
+    stig_outcomes: "{{ stig_report.outcome_instances | default({}) }}"
+    stig_since: "{{ stig_report.since | default({}) }}"
+    stig_changed: >-
+      {{ (' Since the scan of ' ~ stig_since.scan ~ ' ' ~ (stig_since.opened | length ~ ' opened: ' ~ stig_since.opened[:20] | join(', ')
+          if stig_since.opened else 'none opened') ~ ' and ' ~ stig_since.closed | length ~ ' closed.') if stig_since else '' }}
     stig_summary_older: >-
       {{ "The lab folder's scripts/summarize_xccdf.py is older than this playbook; take the guide's copy. "
          if 'unrecognized arguments' in stig_summary.stderr | default('') else '' }}
@@ -399,33 +507,46 @@
       {{ inventory_hostname }}: {{ stig_report.content.line }}{{ stig_content_copied }}{{ stig_exceptions_used }}.
       Compare the release with the one DISA lists for this system before you report results.
   vars:
-    stig_report: "{{ stig_summary.stdout | from_json }}"
     stig_content_copied: "{{ ', copied from ' ~ stig_content_source | basename if stig_local_content else '' }}"
+    stig_effect: "{{ stig_report.tailoring | default({}) }}"
+    stig_values_changed: "{{ stig_effect.values_changed | default([]) }}"
+    stig_rules_added: "{{ stig_effect.rules_added | default([]) }}"
     stig_exceptions_used: >-
       {{ '; with exceptions file ' ~ stig_tailoring_source | basename ~ ', which leaves out '
-         ~ stig_tailoring.left_out_count ~ ' rule(s) or group(s)' if stig_tailored else '; no exceptions file' }}
-  when:
-    - stig_summary.rc in [0, 2]
-    - stig_summary.stdout.startswith('{')
-    - (stig_summary.stdout | from_json)['content'] is defined
+         ~ (stig_tailoring.left_out_count - stig_effect.left_out_unknown | default([]) | length) ~ ' rule(s) or group(s)'
+         ~ (', changes ' ~ stig_values_changed | length ~ ' value(s): ' ~ stig_values_changed | join(', ')
+            if stig_values_changed else '')
+         ~ (', adds ' ~ stig_rules_added | length ~ ' rule(s) to the profile: ' ~ stig_rules_added | join(', ')
+            if stig_rules_added else '')
+         if stig_tailored else '; no exceptions file' }}
+  when: stig_report.content is defined
 
 - name: List the failing rules by severity category for phase {{ stig_phase }}
   ansible.builtin.debug:
     msg: >-
-      {{ inventory_hostname }}: failing rules by DISA category: CAT I (high) {{ stig_failed['CAT I'] }},
-      CAT II (medium) {{ stig_failed['CAT II'] }}, CAT III (low) {{ stig_failed['CAT III'] }},
-      without a category {{ stig_failed['unrated'] }}.{{ stig_failed_first }}
+      {{ inventory_hostname }}: failing rules by {{ "DISA category" if stig_from_disa else "the vendor's rating" }}:
+      CAT I (high) {{ stig_failed['CAT I'] }}, CAT II (medium) {{ stig_failed['CAT II'] }},
+      CAT III (low) {{ stig_failed['CAT III'] }}, without a category {{ stig_failed['unrated'] }}.{{ stig_failed_first }}
       Every failing, unchecked or errored rule is in
-      {{ stig_report.findings_file | default('the HTML report') }} with its category, STIG ID and rule ID.
+      {{ stig_report.findings_file | default('the HTML report') }}.{{ '' if stig_from_disa else ' ' ~ stig_vendor_rating }}
   vars:
-    stig_report: "{{ stig_summary.stdout | from_json }}"
     stig_failed: "{{ stig_report.failed_by_category }}"
+    # A lab folder can have an earlier summarizer of the reader's, which says neither.
+    stig_from_disa: "{{ stig_report.content.from_disa | default(false) }}"
+    stig_undecided: "{{ stig_report.undecided_cat_i_ids | default([]) }}"
     stig_failed_first: >-
-      {{ ' CAT I: ' ~ stig_report.failed_cat_i_ids | join(', ') ~ '.' if stig_report.failed_cat_i_ids else '' }}
-  when:
-    - stig_summary.rc in [0, 2]
-    - stig_summary.stdout.startswith('{')
-    - (stig_summary.stdout | from_json)['failed_by_category'] is defined
+      {{ (' CAT I: ' ~ stig_report.failed_cat_i_ids | join(', ') ~ '.' if stig_report.failed_cat_i_ids else '')
+         ~ (' CAT I the scan did not decide: ' ~ stig_undecided | join(', ') ~ '.' if stig_undecided else '') }}
+    # Of 213 RHEL 9 rules open in a vendor scan and in DISA's, 12 had another category.
+    stig_vendor_rating: >-
+      DISA rates some rules differently. For a report, take the categories from DISA: from a
+      scan with its SCAP file, where it publishes one for this system, or from the STIG itself.
+  when: stig_report.failed_by_category is defined
+
+- name: Say what the open rules need next for phase {{ stig_phase }}
+  ansible.builtin.debug:
+    msg: "{{ [inventory_hostname ~ ': what the open rules need next'] + stig_report.next_steps }}"
+  when: stig_phase != 'before' and stig_report.next_steps | default([]) | length > 0
 
 - name: Warn about scanner errors or unknown outcomes for phase {{ stig_phase }}
   ansible.builtin.debug:
@@ -433,10 +554,7 @@
       {{ inventory_hostname }}: the {{ stig_phase }} results contain error or
       unknown outcomes, so this scan is incomplete. Read those rules in the
       HTML report before comparing counts.
-  when:
-    - stig_summary.rc in [0, 2]
-    - stig_summary.stdout.startswith('{')
-    - (stig_summary.stdout | from_json)['has_scanner_errors_or_unknowns']
+  when: stig_report.has_scanner_errors_or_unknowns | default(false)
 
 - name: Say where the evidence is for phase {{ stig_phase }}
   ansible.builtin.debug:
@@ -445,3 +563,26 @@
       {{ stig_remote_dir }} and fetched to {{ stig_fetch_dir }}/{{ inventory_hostname }}.
       A completed scan is evidence, not compliance; failed, manual and
       not-applicable rules still need a reader.
+
+- name: Warn about an exception that matches no rule for phase {{ stig_phase }}
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: {{ stig_unknown | length }} ID(s) in the exceptions file
+      {{ stig_tailoring_source | basename }} match no rule or group of this content: {{ stig_unknown | join(', ') }}.
+      Nothing was left out for them, and STIG apply starts no fix with such a file. The
+      rule_id column of the findings file has the IDs of the open rules as this content
+      writes them.
+  vars:
+    stig_unknown: "{{ (stig_report.tailoring | default({})).left_out_unknown | default([]) }}"
+  when: stig_unknown | length > 0
+
+# Last, so that nobody takes the counts above for a result.
+- name: Say in capital letters when the scan is not a result for phase {{ stig_phase }}
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: THIS SCAN SKIPPED {{ stig_report.outcome_instances.notapplicable }} OF
+      {{ stig_report.selected_result_instances }} RULES. IT IS NOT A RESULT: DO NOT REPORT OR COMPARE ITS COUNTS.
+      The content did not apply those rules here, mostly because its condition
+      {{ stig_report.mostly_skipped_for }} does not hold on this machine. Check that the content is
+      the one for this system and version, and that the package the condition is about is installed.
+  when: stig_report.mostly_skipped_for | default(none) is not none

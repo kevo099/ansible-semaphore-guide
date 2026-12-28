@@ -2,8 +2,8 @@
 # Prepare a new Linux VM for the guide's automation account at first boot:
 # svc_ansible with the controller's public key and, by default, no password,
 # the sudoers rule and SSH drop-in of docs/manual-access.md, and the Python
-# bindings the lessons need. One file for Ubuntu 24.04 and AlmaLinux, Rocky
-# Linux or RHEL 9.
+# bindings the lessons need. One file for Ubuntu 24.04 and AlmaLinux, Oracle
+# Linux, Rocky Linux or RHEL 9.
 #
 # Replace REPLACE_WITH_AUTOMATION_PUBLIC_KEY with the one line of the key
 # Semaphore logs in with: on a controller made by either installer, the output
@@ -74,6 +74,19 @@ runcmd:
       problem() { echo "onboard: ERROR: $*" >&2; failed=yes; }
       keys=/home/svc_ansible/.ssh/authorized_keys
       spare=/run/ansible-lab-onboard.key
+      # The systems onboard-linux.sh accepts. Any other could pass every check below, join
+      # the inventory, and then stop Baseline and Patch for each machine in it.
+      . /etc/os-release
+      case "${ID:-}:${VERSION_ID:-}" in
+        ubuntu:24.04) ssh_unit=ssh inventory_group=ubuntu ;;
+        almalinux:9*|rocky:9*|rhel:9*|ol:9*) ssh_unit=sshd inventory_group=enterprise_linux ;;
+        *)
+          # The sudo rule goes too: Ubuntu 26.04's sudo cannot read it, and says so at every call.
+          rm -f -- "$spare" /run/ansible-lab-onboard.hash /etc/sudoers.d/90-ansible-lab
+          problem "supported systems are Ubuntu 24.04 and AlmaLinux, Oracle Linux, Rocky Linux or RHEL 9, not ${PRETTY_NAME:-unknown}"
+          echo "onboard: FAILED; see the errors above" >&2
+          exit 1 ;;
+      esac
       # Without the users: list above there is no account yet: create it the way
       # onboard-linux.sh does, locked, and let it write its own key file.
       if ! getent passwd svc_ansible >/dev/null; then
@@ -132,7 +145,7 @@ runcmd:
       # Install the Python bindings only where missing: images usually ship them, and
       # dnf would otherwise fetch repository metadata, and fail without outbound access.
       missing=()
-      if command -v apt-get >/dev/null; then
+      if [ "$inventory_group" = ubuntu ]; then
         for pkg in python3 python3-apt; do
           dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
         done
@@ -144,8 +157,6 @@ runcmd:
         fi
         # ssh.service starts on the first connection; sshd -t needs its runtime directory.
         install -d -m 0755 /run/sshd
-        ssh_unit=ssh
-        inventory_group=ubuntu
       else
         for pkg in python3 python3-dnf python3-libselinux; do
           rpm -q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
@@ -153,8 +164,6 @@ runcmd:
         if [ "${#missing[@]}" -gt 0 ]; then
           dnf -y -q install "${missing[@]}" || problem "python3-dnf installation failed"
         fi
-        ssh_unit=sshd
-        inventory_group=enterprise_linux
       fi
       if ! visudo -cq; then
         rm -f /etc/sudoers.d/90-ansible-lab
@@ -308,10 +317,9 @@ runcmd:
       mapfile -t global_addresses < <(ip -o -4 addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}')
       rsa_fingerprint=$(ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub 2>/dev/null | awk '{print $2}')
       info=() options=()
-      # add-target.sh refuses localhost, Ansible's name for the controller, and group names:
-      # Ansible's all and ungrouped and the guide's own. They count as unreadable here.
-      case $inventory_name in localhost|all|ungrouped|lab|ubuntu|enterprise_linux) inventory_name= ;; esac
-      if [[ $inventory_name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+      # Leave out the controller and group names reserved by add-target.sh.
+      reserved='^(localhost|127[.]0[.]0[.]1|all|ungrouped|lab|ubuntu|enterprise_linux|prod|prod_ubuntu|prod_enterprise_linux)[.]*$'
+      if [[ $inventory_name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ! ${inventory_name,,} =~ $reserved ]]; then
         info+=("name=$inventory_name")
       else
         options+=("--name with the name the inventory should use")

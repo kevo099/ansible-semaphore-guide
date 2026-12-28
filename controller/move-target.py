@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -15,6 +16,7 @@ import sys
 import tempfile
 
 FILES = {"lab": "lab.ini", "prod": "prod.ini"}
+PING = Path(__file__).resolve().parent.parent / "examples/semaphore/inventory-ping.yml"
 VARS = ("host_vars", "group_vars")
 SSH_OVERRIDES = {"ansible_ssh_args", "ansible_ssh_common_args", "ansible_ssh_extra_args",
                  "ansible_ssh_executable", "ansible_host_key_checking", "ansible_ssh_host_key_checking"}
@@ -72,10 +74,13 @@ def parse(files):
                 continue
             error = f"Unsupported entry in {FILES[env]} at line {i + 1}. Review it manually."
             header = GROUP.fullmatch(line)
-            if header:
+            if header and header[1] in {*os_groups, children, variables}:
                 section = header[1]
-                require(section in {*os_groups, children, variables} and section not in headings, error)
+                require(section not in headings, error)
                 headings.add(section)
+            elif line.startswith("[") and ":vars]" not in line:
+                raise SystemExit(f"{FILES[env]} has a group of your own at line {i + 1}, {line.partition(']')[0]}]. Take your "
+                                 "own groups out first: docs/inventory-environments.md shows how. Nothing was changed.")
             elif section == children:
                 require(line in os_groups and line not in members, error)
                 members.add(line)
@@ -102,12 +107,13 @@ def links(folder, create=False):
     names = (*FILES.values(), *VARS)
     if create:
         folder.mkdir(mode=0o750)
-        folder.chmod(0o750)
         for file in names:
             (folder / file).symlink_to("../" + file)
+        # Last, so that the links took the inventory group from the folder above.
+        folder.chmod(0o750)
     info = folder.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
-            and info.st_gid == folder.parent.stat().st_gid and stat.S_IMODE(info.st_mode) == 0o750,
+            and info.st_gid == folder.parent.stat().st_gid and stat.S_IMODE(info.st_mode) & ~stat.S_ISGID == 0o750,
             "Check the owner, inventory group and 0750 permissions of inventories/all.")
     require({p.name for p in folder.iterdir()} == set(names)
             and all((folder / f).is_symlink() and os.readlink(folder / f) == "../" + f for f in names),
@@ -117,6 +123,11 @@ def links(folder, create=False):
 def read_pair(directory):
     require(not os.path.lexists(directory / ".move-pending"),
             "Interrupted move. Inspect inventories/.move-pending and both inventories before continuing.")
+    missing = ["inventories/" + name for name in (*FILES.values(), "all") if not os.path.lexists(directory / name)]
+    require(not missing, f"Not found: {', '.join(missing)}. The guide keeps the machines you move to Prod in prod.ini, with "
+            "the folder all beside it. sudo python3.12 -I controller/setup-inventories.py --plan shows the setup that makes "
+            "both. If you made one of them yourself, give it another name first, also in Semaphore's inventory. "
+            "Nothing was changed.")
     files = {env: read_file(directory / file) for env, file in FILES.items()}
     links(directory / "all")
     return files, parse(files)
@@ -139,6 +150,20 @@ def transfer(files, hosts, name, target):
     return proposed
 
 
+def link_variables(source, target):
+    """Link the files Ansible can read without a Vault password. Return the encrypted ones."""
+    encrypted = []
+    target.mkdir()
+    for path in sorted(source.iterdir()):
+        if path.is_dir():
+            encrypted += link_variables(path, target / path.name)
+        elif path.is_file() and path.read_bytes().startswith(b"$ANSIBLE_VAULT"):
+            encrypted.append(path)
+        else:
+            (target / path.name).symlink_to(path)
+    return encrypted
+
+
 def verify(directory, files):
     """Resolve all three staged selections in Ansible without connecting or printing variables."""
     binary = "/opt/ansible-venv/bin/ansible-inventory"
@@ -151,17 +176,25 @@ def verify(directory, files):
         for env, data in files.items():
             (root / FILES[env]).write_bytes(data)
         links(root / "all", create=True)
-        for name in VARS:
-            if (directory / name).is_dir():
-                (root / name).symlink_to(directory / name)
-        plays = directory.parent / "playbooks"
+        # Stage 4 can keep each target's sudo password in a Vault file, and one such file ends the
+        # whole listing. Ansible gets the others here, and the message below names the rest.
+        encrypted = []
         contexts = [[]]
-        for path in (plays, *plays.glob("*/")):
-            if any((path / name).is_dir() for name in VARS):
-                contexts.append(["--playbook-dir", str(path)])
+        plays = directory.parent / "playbooks"
+        for i, path in enumerate((directory, plays, *plays.glob("*/"))):
+            present = [name for name in VARS if (path / name).is_dir()]
+            beside = root if path == directory else root / f"plays{i}"
+            beside.mkdir(exist_ok=True)
+            for name in present:
+                encrypted += link_variables(path / name, beside / name)
+            if present and beside != root:
+                contexts.append(["--playbook-dir", str(beside)])
         for env, file in {**FILES, "all": "all"}.items():
             for extra in contexts:
                 verify_source(binary, root, env, file, hosts, extra)
+    if encrypted:
+        names = ", ".join(str(path.relative_to(directory.parent)) for path in encrypted)
+        print(f"Encrypted, so not checked: {names}. Make sure that they set no address, port or SSH option.")
 
 
 def verify_source(binary, root, env, file, hosts, extra):
@@ -171,7 +204,7 @@ def verify_source(binary, root, env, file, hosts, extra):
                                  "ANSIBLE_INVENTORY_ENABLED": "ini",
                                  "ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED": "True"},
                             cwd=tmp, capture_output=True, timeout=60)
-    require(result.returncode == 0, f"Cannot verify {env}. Check inventory syntax and Vault variables.")
+    require(result.returncode == 0, f"Cannot verify {env}. Check the syntax of the inventory, host_vars and group_vars.")
     data = json.loads(result.stdout)
     expected = {k for k, v in hosts.items() if env in ("all", v[0])}
     variables = data["_meta"]["hostvars"]
@@ -212,21 +245,81 @@ def staged(parent, name, data, reference):
     return path
 
 
-def initialize(directory, apply):
-    prod, combined = directory / "prod.ini", directory / "all"
-    if os.path.lexists(prod) and os.path.lexists(combined):
+def check_ping(directory):
+    """Check the optional playbook and its destination before modifying either inventory."""
+    require(PING.resolve() == PING and PING.is_file(), "Use the guide copy with examples/semaphore/inventory-ping.yml.")
+    data = PING.read_bytes()
+    require(data, "The guide's Ping example is empty.")
+    plays = directory.parent / "playbooks"
+    site = plays / "site"
+    for folder in (plays, site):
+        if folder == site and not os.path.lexists(site):
+            break
+        info = folder.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                and info.st_gid == directory.stat().st_gid and stat.S_IMODE(info.st_mode) == 0o2750,
+                f"Check the owner, inventory group and 2750 permissions of {folder.name}.")
+    target = site / PING.name
+    if os.path.lexists(target):
+        require(read_file(target) == data, "The installed inventory-ping.yml differs from the guide. Review it manually.")
+        return None
+    return data
+
+
+def install_ping(directory, data):
+    site = directory.parent / "playbooks/site"
+    if not os.path.lexists(site):
+        # Let the kernel inherit setgid even if the editor isn't a member of the service group.
+        previous = os.umask(0o027)
+        try:
+            site.mkdir(mode=0o750)
+        finally:
+            os.umask(previous)
+    require(check_ping(directory) == data, "Ping playbook changed. Retry.")
+    with tempfile.TemporaryDirectory(dir=site, prefix=".setup-") as tmp:
+        new = staged(Path(tmp), PING.name, data, directory / "lab.ini")
+        os.link(new, site / PING.name)  # Never replace a playbook, even after a concurrent edit.
+    require(read_file(site / PING.name) == data, "Check the installed inventory-ping.yml before continuing.")
+    commit_ping(directory.parent)
+
+
+def commit_ping(lab):
+    """Keep the new playbook in the lab folder's own history, as the updater does with its files."""
+    if not (lab / ".git").is_dir():
+        return
+    name = f"playbooks/site/{PING.name}"
+    git = ["git", "-C", str(lab)]
+    if subprocess.run([*git, "var", "GIT_COMMITTER_IDENT"], capture_output=True).returncode:
+        git += ["-c", "user.name=ansible-guide", "-c", "user.email=ansible-guide@example.test"]
+    for step in (["add", "--", name], ["commit", "-q", "-m", "Add Ping by inventory", "--", name]):
+        if subprocess.run([*git, *step], capture_output=True).returncode:
+            print(f"It is not committed. In {lab} run: git add {name} && git commit -m 'Add Ping by inventory' -- {name}")
+            return
+    print(f"Committed it in {lab}.")
+
+
+def initialize(directory, apply, with_ping=False):
+    lab, prod, combined = directory / "lab.ini", directory / "prod.ini", directory / "all"
+    configured = os.path.lexists(prod) and os.path.lexists(combined)
+    if configured:
         files, _ = read_pair(directory)
-        verify(directory, files)
+    else:
+        require(not any(os.path.lexists(p) for p in (prod, combined, directory / ".move-pending")),
+                "Partial setup or existing files. Inspect prod.ini, all and .move-pending before continuing.")
+        files = {"lab": read_file(lab), "prod": PROD.encode()}
+    ping = check_ping(directory) if with_ping else None
+    verify(directory, files)
+    if ping:
+        print("Install playbooks/site/inventory-ping.yml.")
+        if apply:
+            install_ping(directory, ping)
+    if configured:
         print("Lab, Prod and All are already configured.")
         return
-    require(not any(os.path.lexists(p) for p in (prod, combined, directory / ".move-pending")),
-            "Partial setup or existing files. Inspect prod.ini, all and .move-pending before continuing.")
-    lab = directory / "lab.ini"
-    files = {"lab": read_file(lab), "prod": PROD.encode()}
-    verify(directory, files)
     print("Keep lab.ini, create an empty prod.ini and link both into inventories/all.")
     if not apply:
-        print("Plan only. Repeat init with --apply.")
+        if not with_ping:
+            print("Plan only. Repeat init with --apply.")
         return
     with tempfile.TemporaryDirectory(dir=directory, prefix=".setup-") as tmp:
         folder = Path(tmp)
@@ -240,7 +333,8 @@ def initialize(directory, apply):
             if new.samefile(prod):
                 prod.unlink()
             raise
-    print("Inventories ready. Register the File paths in Semaphore once.")
+    if not with_ping:
+        print("Inventories ready. Register the File paths in Semaphore once.")
 
 
 def publish(directory, files, proposed, source, target):
@@ -289,22 +383,29 @@ def menu(hosts):
 
 def run(args, directory):
     if args.action == "init":
-        initialize(directory, args.apply)
+        initialize(directory, args.apply, args.with_ping)
         return
-    if args.action == "menu" and not os.path.lexists(directory / "prod.ini"):
-        initialize(directory, False)
-        if input("Type SETUP to create these inventories or Enter to cancel: ") != "SETUP":
-            return
-        initialize(directory, True)
     files, hosts = read_pair(directory)
     if args.action == "guard":
         if args.candidate:
             parse({"lab": read_file(args.candidate), "prod": files["prod"]})
         require(not args.name or endpoint(args.name) not in RESERVED, "Use an alias distinct from inventory groups.")
-        requested = {endpoint(s) for s in [args.name, *args.address] if s}
-        for name, (env, address, _, _) in hosts.items():
-            require(env != "prod" or not requested.intersection({endpoint(name), endpoint(address)}),
-                    f"{name} is in Prod. Review membership with move-target.py before changing access.")
+        addresses = {endpoint(s) for s in args.address}
+        requested = addresses | {endpoint(args.name or "")}
+        found = {name: address for name, (env, address, _, _) in hosts.items()
+                 if env == "prod" and requested.intersection({endpoint(name), endpoint(address)})}
+        if found:
+            lab = "" if str(directory.parent) == "/opt/ansible-lab" else f" --lab-dir {shlex.quote(str(directory.parent))}"
+            lines = [f"{name} ({address}) is in Prod." for name, address in found.items()]
+            if addresses and not addresses.intersection(endpoint(value) for pair in found.items() for value in pair):
+                lines[0] += " If this is another machine with the same host name, give it a name of its own with --name."
+            lines.append("Machines join through Lab only, so nothing was changed on this controller. If that machine is gone, "
+                         "or a new one replaces it, retire it, then repeat this:")
+            lines += [f"  sudo bash controller/remove-target.sh --name {name}{lab}" for name in found]
+            lines.append("If it is the same machine, pause the Lab schedules, move it to Lab, repeat this, and move it back "
+                         "with --to prod:")
+            lines += [f"  python3.12 -I controller/move-target.py move {name} --to lab --apply{lab}" for name in found]
+            raise SystemExit("\n".join(lines))
         return
     if args.action == "list":
         menu(hosts)
@@ -329,7 +430,10 @@ def run(args, directory):
     proposed = transfer(files, hosts, name, target)
     verify(directory, proposed)
     print(f"{name} ({address}, {family})   {source.title()} -> {target.title()}   All unchanged")
-    print("Check schedules and wait for jobs to finish. SSH access and credentials stay unchanged.")
+    print("Wait until no job runs. "
+          + ("No schedule needs a pause, but a move between a scheduled preview and its apply makes that apply refuse."
+             if target == "prod" else f"Pause the Lab schedules first: once {name} is in Lab, they reach it.")
+          + " SSH access and credentials stay unchanged.")
     if args.action == "menu":
         if input(f"Type {name} to confirm or Enter to cancel: ") != name:
             print("Cancelled.")
@@ -338,6 +442,8 @@ def run(args, directory):
         print("Plan only. Repeat move with --apply.")
         return
     publish(directory, files, proposed, source, target)
+    if target == "prod":
+        print(f"Lab schedules no longer reach {name}. Prod jobs need schedules of their own, for example Prod · Health report.")
 
 
 def main():
@@ -352,6 +458,8 @@ def main():
         sub.set_defaults(action=action)
         if action in ("init", "move"):
             sub.add_argument("--apply", action="store_true", help="write the reviewed change")
+        if action == "init":
+            sub.add_argument("--with-ping", action="store_true", help="also install the optional inventory Ping playbook")
         if action == "move":
             sub.add_argument("alias")
             sub.add_argument("--to", choices=tuple(FILES), required=True)
@@ -362,6 +470,14 @@ def main():
     args = parser.parse_args()
     lab = Path(os.path.abspath(args.lab_dir))
     directory = lab / "inventories"
+    if lab.exists() and (os.geteuid() == 0 or not os.access(lab, os.X_OK)):
+        # The owner cannot read somebody else's copy of the guide, so the shell of whoever runs it opens this file.
+        # That leaves no input for the menu's questions, so its two steps are named instead.
+        steps = [[]] if args.command else [["list"], ["move", "NAME", "--to", "prod", "--apply"]]
+        raise SystemExit("\n".join([
+            f"{lab} belongs to {lab.owner()}, who runs this without sudo. Another administrator runs, in a copy of the guide:",
+            *(f"  sudo -u {lab.owner()} python3.12 -I - {shlex.join([*sys.argv[1:], *words])} < controller/move-target.py"
+              for words in steps)]))
     require(os.geteuid() != 0, "Run as the inventory owner without sudo.")
     require(directory.resolve() == directory and directory.is_dir() and directory.stat().st_uid == os.geteuid()
             and not directory.stat().st_mode & 0o022, "Use the owned inventory directory without symlinks or shared writes.")

@@ -22,7 +22,7 @@ def load(name):
 seed = load("seed-semaphore")
 IDS = {"none_key": 1, "ssh_key": 2, "repository": 3, "inventory": 4,
        "environments": {"Defaults": 5, "Allow required reboot": 6, "DISA SCAP file · RHEL 9": 8,
-                        "DISA SCAP file · Ubuntu 24.04": 9}}
+                        "DISA SCAP file · Ubuntu 24.04": 9, "DISA SCAP file · Oracle Linux 9": 10}}
 GROUP_OF_PLAYBOOK = {f"playbooks/stig/{folder}/audit.yml": group for _label, folder, group, _file in seed.STIG_SYSTEMS}
 
 
@@ -48,17 +48,28 @@ class SeedPlanTests(unittest.TestCase):
     def test_every_template_is_scoped_and_points_at_a_guide_playbook(self):
         plan = self.plan()
         self.assertEqual(len(plan["templates"]), len(seed.LESSONS))
-        self.assertEqual(len(plan["templates"]), 24)
+        self.assertEqual(len(plan["templates"]), 29)
         for template in plan["templates"]:
             arguments = json.loads(template["arguments"])
             # The limit lives in the template's Ansible options, never duplicated as an argument.
             self.assertNotIn("--limit", " ".join(arguments))
-            if template["playbook"].endswith("/apply.yml") or template["playbook"] == "playbooks/operations/reboot.yml":
+            if (template["playbook"].endswith("/apply.yml") or template["playbook"].startswith("playbooks/examples/")
+                    or template["playbook"] == "playbooks/operations/reboot.yml"):
                 self.assertEqual(template["task_params"], {"limit": [], "allow_override_limit": True})
+                self.assertIn("Enter exactly one host in the Limit prompt.", template["description"])
             elif template["playbook"] in GROUP_OF_PLAYBOOK:
-                self.assertEqual(template["task_params"], {"limit": [GROUP_OF_PLAYBOOK[template["playbook"]]]})
-            else:
+                # An audit takes fewer machines too, such as the one that was just prepared for an apply.
+                self.assertEqual(template["task_params"], {"limit": [GROUP_OF_PLAYBOOK[template["playbook"]]],
+                                                           "allow_override_limit": True})
+                self.assertIn("or fewer in the Limit prompt, such as NAME; hosts there that run another system are skipped.",
+                              template["description"])
+            elif template["playbook"] == "playbooks/baseline/ping.yml":
                 self.assertEqual(template["task_params"], {"limit": ["lab"]})
+            else:
+                # Fewer machines may be chosen at launch. For Baseline and Patch the preview record binds the
+                # apply to the same ones.
+                self.assertEqual(template["task_params"], {"limit": ["lab"], "allow_override_limit": True})
+                self.assertIn("lab,!NAME", template["description"])
             self.assertEqual(template["app"], "ansible")
             self.assertTrue((ROOT / template["playbook"]).is_file(), template["playbook"])
             self.assertNotIn("environment_id", template)
@@ -100,6 +111,8 @@ class SeedPlanTests(unittest.TestCase):
                 self.assertEqual(template["survey_vars"][0]["values"][0]["value"], "SNAPSHOT READY")
             elif template["playbook"] == "playbooks/operations/reboot.yml":
                 self.assertEqual(template["survey_vars"], seed.REBOOT_PROMPT)
+            elif template["playbook"] == "playbooks/operations/password.yml":
+                self.assertEqual(template["survey_vars"], seed.SUDO_PASSWORD_PROMPT)
             else:
                 self.assertEqual(template["survey_vars"], [])
 
@@ -109,7 +122,7 @@ class SeedPlanTests(unittest.TestCase):
                          ["Checks", "Baseline", "Patching", "Reboot"]
                          + [f"STIG · {label}" for label, *_rest in seed.STIG_SYSTEMS] + ["Examples"])
         self.assertEqual(seed.VIEWS[0], ("Checks", ["Ping", "Health report"]))
-        self.assertEqual(seed.VIEWS[1], ("Baseline", ["Baseline preview", "Baseline apply"]))
+        self.assertEqual(seed.VIEWS[1], ("Baseline", ["Baseline preview", "Baseline apply", "Set the sudo password"]))
         self.assertEqual(seed.VIEWS[3], ("Reboot", ["Reboot one target"]))
         self.assertEqual(seed.VIEWS[-1], ("Examples", ["Users", "Webserver"]))
         positions = {title: body["position"] for title, body in plan["views"].items()}
@@ -143,13 +156,14 @@ class SeedPlanTests(unittest.TestCase):
     def test_the_operations_templates_are_scoped_as_their_playbooks_need(self):
         plan = self.plan()
         templates = {t["name"]: t for t in plan["templates"]}
-        report, reboot = templates["Health report"], templates["Reboot one target"]
-        self.assertEqual((report["playbook"], report["task_params"], json.loads(report["arguments"])),
-                         ("playbooks/operations/report.yml", {"limit": ["lab"]}, []))
+        report, reboot, password = (templates[name] for name in ("Health report", "Reboot one target", "Set the sudo password"))
+        for template, playbook in ((report, "report.yml"), (password, "password.yml")):
+            self.assertEqual((template["playbook"], template["task_params"], json.loads(template["arguments"])),
+                             (f"playbooks/operations/{playbook}", {"limit": ["lab"], "allow_override_limit": True}, []))
         self.assertEqual((reboot["playbook"], reboot["task_params"], json.loads(reboot["arguments"])),
                          ("playbooks/operations/reboot.yml", {"limit": [], "allow_override_limit": True}, []))
         self.assertIn("Enter exactly one host in the Limit prompt.", reboot["description"])
-        for template in (report, reboot):
+        for template in (report, reboot, password):
             self.assertEqual(template["environment_ids"], [IDS["environments"]["Defaults"]])
         prompt = reboot["survey_vars"][0]
         self.assertEqual((prompt["name"], prompt["type"], prompt["required"]), ("reboot_target_ack", "enum", True))

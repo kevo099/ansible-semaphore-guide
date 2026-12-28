@@ -1,8 +1,9 @@
 ---
 # Reboots exactly one host per run, after an explicit acknowledgement, and
 # shows its boot before and after. Check mode reads the host and reboots nothing.
-- name: Reboot one approved lab machine
-  hosts: lab
+- name: Reboot one approved machine
+  # Lab, unless the run reads an inventory that holds only Prod, inventories/prod.ini.
+  hosts: "{{ 'prod' if 'prod' in groups and 'lab' not in groups else 'lab' }}"
   become: true
   gather_facts: false
   serial: 1

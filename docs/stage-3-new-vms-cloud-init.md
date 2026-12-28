@@ -23,13 +23,15 @@ place.
   `~/svc_ansible.pub`, which the installer leaves there, as
   [Stage 1](stage-1-controller.md#do-save-the-service-key) shows, and the
   guide's folder, `~/ansible-semaphore-guide`.
-- **A cloud image of a supported system**: Ubuntu 24.04, or AlmaLinux, Rocky
-  Linux or RHEL 9, the systems `cloud-init.yaml` names in its header. Use the
-  official image and verify it as [Stage 0](stage-0-plan.md) describes.
-  Cloud images ship cloud-init; an installer ISO does not run this file.
+- **A cloud image of a supported system**: Ubuntu 24.04, or AlmaLinux, Oracle
+  Linux, Rocky Linux or RHEL 9, the systems `cloud-init.yaml` names in its
+  header. On any other system the file's checks stop at the first boot, and the
+  VM prints no lines for the controller. Use the official image and verify it as
+  [Stage 0](stage-0-plan.md) describes. Cloud images ship cloud-init; an
+  installer ISO does not run this file.
 - **A platform that hands cloud-init its data at the first boot**: Proxmox VE
   (worked below), any hypervisor that can attach a small ISO (a NoCloud seed,
-  below), or Azure (custom data).
+  below), Azure (custom data) or AWS (user data).
 - **An administrator for the VM** other than `svc_ansible`, with your own SSH
   public key. The VM's administrator is how you reach it if something goes
   wrong, and how you set the sudo password below. Never name it `svc_ansible`:
@@ -110,20 +112,17 @@ svc_ansible ssh-rsa AAAAB3NzaC1y
 The `0` counts the quoted placeholder. The file's opening comment still names
 `REPLACE_WITH_AUTOMATION_PUBLIC_KEY` once, without quotes; that is only text.
 
-Where cloud-init is installed, for example on an Ubuntu 24.04 controller,
-also validate it as cloud-config:
+Where cloud-init is installed, for example on a controller made from a cloud
+image, also validate it as cloud-config:
 
 ```bash
-cloud-init schema --config-file ~/onboard-new-vm.yaml
+sudo cloud-init schema --config-file ~/onboard-new-vm.yaml
 ```
 
-It prints `Valid schema` and the file's path; warnings above that line about
-files it may not read are harmless. If it stops with `PermissionError` and
-names `/run/cloud-init/cloud.cfg` instead, cloud-init is installed on that
-machine but has never run there, as seen on RHEL 9.8: run the command with
-`sudo`. The same filled copy serves every new VM that this controller
-manages; keep it with the guide's folder, not in a public repository of your
-own (it holds only a public key, but it is your lab's).
+It prints `Valid schema` and the file's path. The same filled copy serves every
+new VM that this controller manages; keep it with the guide's folder, not in a
+public repository of your own (it holds only a public key, but it is your
+lab's).
 
 ### Optional: let the file set the sudo password
 
@@ -140,8 +139,10 @@ default when other people can read the hypervisor's storage or the VMs'
 cloud-init data, or on Azure; prefer the opt-in for a private lab where you
 create many VMs and want each one ready at first boot.
 
-Choose the shared lab password first, at least 12 characters, and **save it in
-your password manager**: Stage 4 needs it. Then make the filled copy with the
+Choose the shared lab password first, at least 12 characters, or 15 and more
+with all four kinds of characters and no more than four of one kind in a row
+[if you will apply a STIG](stage-2-existing-machines.md#do-choose-a-sudo-password-and-make-its-hash),
+and **save it in your password manager**: Stage 4 needs it. Then make the filled copy with the
 option, before the key file:
 
 ```bash
@@ -245,8 +246,8 @@ the panel keeps working, and one copy of the file serves every VM.
 
    For a fixed address use `--ipconfig0 ip=VM_ADDRESS/PREFIX,gw=GATEWAY_ADDRESS` and
    `--nameserver`. Proxmox names the guest after the VM's `--name`, on Ubuntu
-   and on Enterprise Linux alike, so choose a name the inventory can use: not
-   `localhost`, `all`, `ungrouped`, `lab`, `ubuntu` or `enterprise_linux`.
+   and on Enterprise Linux alike, so
+   [choose a name the inventory can use](stage-4-add-target-first-job.md#choose-an-inventory-name).
 
 4. **Enterprise Linux only: add the VirtIO RNG.** Without it, Rocky Linux's
    `rngd` fails at boot, as
@@ -400,6 +401,20 @@ Azure keeps the default, without the password's hash: `targets.yml` has no
 password option, and Azure advises against secrets in custom data. Set the
 password afterwards, as the last step shows.
 
+## AWS: user data
+
+On EC2 the file is the instance's **user data**, which may have 16 KB. The filled
+copy is larger, so compress it. cloud-init unpacks it by itself:
+
+```bash
+gzip -9 -c ~/onboard-new-vm.yaml > ~/onboard-new-vm.yaml.gz
+```
+
+Give the instance the compressed file, for example with
+`aws ec2 run-instances --user-data fileb://onboard-new-vm.yaml.gz` and your other
+options. Its security group must let the controller reach port 22. Set the
+password afterwards, as the last step shows.
+
 ## Check: read what cloud-init printed
 
 **Where: the VM's console, or the VM over SSH as its administrator.**
@@ -464,8 +479,8 @@ Two values can be missing on purpose:
 
 - **No `name=` line**, and the file says
   `onboard: and add --name with the name the inventory should use,`: the VM's
-  short hostname is one the inventory reserves (`localhost`, `all`,
-  `ungrouped`, `lab`, `ubuntu`, `enterprise_linux`) or is not a plain name.
+  short hostname is [reserved](stage-4-add-target-first-job.md#choose-an-inventory-name)
+  or is not a plain name.
   This happens with a cloud image's default name, or on Enterprise Linux
   when the user data gives no `fqdn` (Proxmox always sends one). Stage 4 then
   asks for `--name`.
@@ -521,8 +536,8 @@ The password works for sudo only: the SSH drop-in still admits `svc_ansible`
 by key alone.
 
 **b. With Stage 2's one command from the controller**, when the controller
-can log in to the VM as its administrator, for example with a key of the
-controller's in the VM's cloud-init settings:
+can log in to the VM as its administrator, with a key of the controller's in the
+VM's cloud-init settings or with your workstation's key through `ssh -A`:
 [onboard it in one command](stage-2-existing-machines.md#do-onboard-it-in-one-command-from-the-controller).
 On a VM that cloud-init prepared it finds the account, key, sudo rule and
 drop-in in place, reports them `unchanged`, sets the password you type, and
@@ -561,6 +576,7 @@ rather than lines.
 | Symptom | Likely cause | Next step |
 | --- | --- | --- |
 | `cloud-init status` says `error`, and the log has `onboard: ERROR: svc_ansible has no valid public key; was the placeholder replaced?` | The placeholder was not replaced, or the file did not reach cloud-init as written | Check the filled copy as in the first step. cloud-init does not run again: create the VM again, or prepare it with [Stage 2](stage-2-existing-machines.md). |
+| `onboard: ERROR: supported systems are Ubuntu 24.04 and AlmaLinux, Oracle Linux, Rocky Linux or RHEL 9, not ...` | The image is of another system or version | The VM is not prepared, and gives no lines for the controller. Create it again from a supported image. |
 | No `onboard:` line at all in the log | The VM never received the file: wrong snippet path or storage, no `cidata` label, an installer ISO instead of a cloud image, or user data of your own with a `runcmd:` or `write_files:` that replaced the file's | Compare what the VM got, `sudo cat /var/lib/cloud/instance/vendor-data.txt` (and `user-data.txt`), with your file; on Proxmox, `qm config VMID` shows the `cicustom` line. Then create the VM again, or use Stage 2. |
 | `onboard: ERROR: ...` naming sudo, SSH, a key type or `AllowUsers` | The image's own configuration conflicts with the account's rules | Fix what it names, then run the Stage 2 script on the VM; it repeats every check. |
 | `Match rules depend on the client's address` | The image's SSH configuration has `Match Address` or similar rules | Run the Stage 2 script with `ONBOARD_CONTROLLER_ADDRESS` exported, as Stage 2 shows, so it checks the real address. |

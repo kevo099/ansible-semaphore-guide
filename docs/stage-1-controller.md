@@ -6,7 +6,7 @@
 
 Turn the fresh controller VM from Stage 0 into a working controller in one
 reviewed run: Ansible, PostgreSQL and Semaphore installed and pinned, and a
-Semaphore project with 24 ready task templates that run the guide's playbooks
+Semaphore project with ready task templates that run the guide's playbooks
 from a local folder on the controller. When this stage is done, you have
 logged in to Semaphore through an SSH tunnel, changed the admin password, and
 checked the copy of the service key, which every target will trust, that the
@@ -18,7 +18,8 @@ installer leaves in your home folder.
   amd64 VM, or a fresh RHEL, AlmaLinux or Rocky Linux 9.4 or later x86_64 VM,
   with nothing else installed on it.
 - An SSH login to it as your own administrator, who can use `sudo`.
-- Outbound HTTPS from the controller to its package mirrors, PyPI and GitHub.
+- Outbound HTTPS from the controller to its package mirrors, PyPI and GitHub;
+  [behind a proxy](#behind-an-outbound-proxy), name it for the installer.
 - On RHEL: the system registered with BaseOS and AppStream enabled. On an
   Enterprise Linux image older than 9.4: `sudo dnf -y upgrade`, then reboot.
 - A snapshot of the clean VM, and your worksheet from Stage 0.
@@ -174,30 +175,49 @@ This guide uses the default `/opt/ansible-lab`. If you chose `--lab-dir DIR`,
 use `DIR` wherever that path appears, and pass the same `--lab-dir DIR` to
 `add-target.sh` and the update tool. Write the lab folder in your worksheet.
 
+### Behind an outbound proxy
+
+`sudo` drops a proxy that you exported in your shell, and the installer's
+downloads then fail. Give `apt` or `dnf` the proxy in its own configuration,
+and name it for the other downloads on the installer's command line:
+
+```bash
+sudo https_proxy=http://PROXY:PORT bash controller/install-controller.sh --apply
+```
+
+On Ubuntu, `sudo` reads a proxy that `/etc/environment` sets for the whole
+machine, so there the ordinary command is enough. The guide's own checks of
+Semaphore on `127.0.0.1` never go through a proxy.
+
 ### What the installer creates
 
 | Layer | Result |
 | --- | --- |
-| Runtime | Python 3.12, Git, `/opt/ansible-venv` with ansible-core 2.21.4 and every Python dependency pinned in [`requirements-controller.txt`](../requirements-controller.txt) |
+| Runtime | Python 3.12, Git, `/opt/ansible-venv` with ansible-core 2.21.7 and every Python dependency pinned in [`requirements-controller.txt`](../requirements-controller.txt) |
 | Database | PostgreSQL 16, loopback only, SCRAM login, with a dedicated `semaphore` role and database |
-| Application | Semaphore Community 2.19.12, checksum-verified, `127.0.0.1:3000`, hardened `semaphore.service` run by the unprivileged `semaphore` account |
+| Application | Semaphore Community 2.19.21, checksum-verified, `127.0.0.1:3000`, hardened `semaphore.service` run by the unprivileged `semaphore` account |
 | Secrets | In `/etc/semaphore` (0750, root and the `semaphore` group): `config.json` (0640, readable by the service), the initial admin password and the `svc_ansible` RSA 4096 private key (both root-only), the service key `svc_ansible.pub` (0644), an empty `known_hosts` that `add-target.sh` fills, and `gitconfig`, which lets the service read the lab folder's Git history. No value is printed. |
-| Lab folder | `/opt/ansible-lab`, owned by the editor and readable by the service: `ansible.cfg`, the playbooks, each in the folder of its feature under `playbooks/` (`baseline/`, `patching/`, `operations/`, `stig/` and `examples/`) with the tasks and names they share in `tasks/` and `vars/`, one STIG audit and apply playbook per system and version under `playbooks/stig/` (`rhel/9`, `almalinux/9`, `rocky/9`, `ubuntu/24.04`), a folder `playbooks/site/` for playbooks of your own, the report summarizer `scripts/summarize_xccdf.py`, an empty `inventories/lab.ini`, a `content/` folder with the same per-system subfolders for SCAP files you supply, and a local Git history whose `.gitignore` keeps `inventories/`, `host_vars/` and `group_vars/` untracked |
-| Semaphore objects | Project **Ansible Automation**; keys **None** and **Target SSH key**; repository **Local playbooks**; inventory **Inventory file**; variable groups **Defaults**, **Allow required reboot**, **DISA SCAP file · RHEL 9** and **DISA SCAP file · Ubuntu 24.04**; nine feature tabs, **Checks**, **Baseline**, **Patching**, **Reboot**, **STIG · RHEL 9**, **STIG · AlmaLinux 9**, **STIG · Rocky Linux 9**, **STIG · Ubuntu 24.04** and **Examples** |
-| 24 task templates | **Checks** holds Ping and Health report. **Baseline** holds Baseline preview and Baseline apply. **Patching:** Patch preview; Patch, no reboot; Patch, allow required reboot. **Each STIG tab**, with names that start with the system, such as **RHEL 9 · STIG audit**: STIG audit; STIG apply (approval required); STIG apply, allow required reboot; and on the RHEL 9 and Ubuntu 24.04 tabs, STIG audit, DISA SCAP file. **Reboot** holds Reboot one target. **Examples:** Users; Webserver |
+| Lab folder | `/opt/ansible-lab`, owned by the editor and readable by the service: `ansible.cfg`, the playbooks, each in the folder of its feature under `playbooks/` (`baseline/`, `patching/`, `operations/`, `stig/` and `examples/`) with the tasks and names they share in `tasks/` and `vars/`, one STIG audit and apply playbook per system and version under `playbooks/stig/` (`rhel/9`, `almalinux/9`, `rocky/9`, `oracle/9`, `ubuntu/24.04`), a folder `playbooks/site/` for playbooks of your own, the report summarizer `scripts/summarize_xccdf.py`, an empty `inventories/lab.ini`, a `content/` folder with the same per-system subfolders for SCAP files you supply, and a local Git history whose `.gitignore` keeps `inventories/`, `host_vars/` and `group_vars/` untracked |
+| Semaphore objects | Project **Ansible Automation**; keys **None** and **Target SSH key**; repository **Local playbooks**; inventory **Inventory file**; variable groups **Defaults**, **Allow required reboot** and one **DISA SCAP file** group each for RHEL 9, Oracle Linux 9 and Ubuntu 24.04; a tab per feature, **Checks**, **Baseline**, **Patching**, **Reboot**, **STIG · RHEL 9**, **STIG · AlmaLinux 9**, **STIG · Rocky Linux 9**, **STIG · Oracle Linux 9**, **STIG · Ubuntu 24.04** and **Examples** |
+| Task templates | **Checks** holds Ping and Health report. **Baseline** holds Baseline preview, Baseline apply and Set the sudo password. **Patching:** Patch preview; Patch, no reboot; Patch, allow required reboot. **Each STIG tab**, with names that start with the system, such as **RHEL 9 · STIG audit**: STIG audit; STIG apply (approval required); STIG apply, allow required reboot; and on the RHEL 9, Oracle Linux 9 and Ubuntu 24.04 tabs, STIG audit, DISA SCAP file. **Reboot** holds Reboot one target. **Examples:** Users; Webserver |
 | Key copy | `~/svc_ansible.pub` in the editor's home folder: a copy of the service key, owned by the editor, for the onboarding steps |
 
-Every lesson template, and **Health report**, sets its **Ansible options →
-Limit** to `lab`, the explicit limit the playbooks' preflight requires. Each STIG audit template sets
-it to its system's inventory group, `enterprise_linux` or `ubuntu`, and skips
-the hosts there that run another system, so **RHEL 9 · STIG audit** reports
-only on RHEL 9 hosts. The STIG apply templates have no default limit: their
+**Ping**, **Health report**, **Set the sudo password** and the Baseline and Patch
+templates set their **Ansible options → Limit** to `lab`, the explicit limit the
+playbooks' preflight requires. The Run dialogs of all but Ping also take a smaller
+one, such as `lab,!lab-alma` while that machine is off. Each STIG audit template
+sets it to its system's inventory group, `enterprise_linux` or `ubuntu`, and
+skips the hosts there that run another system, so **RHEL 9 · STIG audit**
+reports only on RHEL 9 hosts. The STIG apply templates have no default limit: their
 Run dialog asks for exactly one host and a recovery-point approval, and they
 refuse a host that runs another system. **Reboot one target** has no default
 limit either: its Run dialog asks for exactly one host and the choice
-`REBOOT NOW - restart this one target`. The two preview templates add
-`--check --diff` as CLI arguments. Only the templates whose names end in
-“allow required reboot” receive `allow_reboot: true`. The patch template then
+`REBOOT NOW - restart this one target`. **Users** and **Webserver** ask for one
+host as well, because Webserver replaces the machine's whole nginx
+configuration. **Set the sudo password** asks for
+[the password](08-operations.md#set-or-renew-the-sudo-password) twice. The two
+preview templates add `--check --diff` as CLI arguments. Only the templates whose
+names end in “allow required reboot” receive `allow_reboot: true`. The patch template then
 reboots only when the operating system reports that it needs one. Each **STIG
 apply, allow required reboot** always reboots once after remediation, because
 STIG changes such as kernel boot arguments and the crypto policy take full
@@ -238,6 +258,7 @@ with three parts. First, the readiness report from `check-controller.py`:
     "configuration_is_private": true,
     "service_can_read_known_hosts": true,
     "service_can_start_ssh": true,
+    "service_can_read_playbooks": true,
     "semaphore_is_active": true,
     "semaphore_is_enabled": true,
     "postgresql_is_active": true,
@@ -254,8 +275,8 @@ with three parts. First, the readiness report from `check-controller.py`:
 ```
 
 Second, the seeding summary: the project **Ansible Automation** and its ID, the
-repository path, the inventory file, the nine feature tabs and 24
-template names with their IDs:
+repository path, the inventory file, the feature tabs and the template names
+with their IDs:
 
 ```text
 {
@@ -272,7 +293,7 @@ template names with their IDs:
     "file": "/opt/ansible-lab/inventories/lab.ini"
   },
   "views": [
-    "Baseline",
+    "Checks",
     ...
   ],
   "templates": {
@@ -312,7 +333,9 @@ sudo python3.12 controller/check-controller.py
 ```
 
 It exits with status 0 and `"passed": true` when every check passes, and with
-status 1 when any check is `false`. Then confirm the services and listeners.
+status 1 when any check is `false`. Below the report it names what the service
+cannot read in the lab folder's `playbooks/`, with the commands that open it.
+Then confirm the services and listeners.
 On Ubuntu:
 
 ```bash
@@ -329,7 +352,7 @@ On either:
 
 ```bash
 sudo ss -lntp | grep -E ':(3000|5432) '
-curl --fail http://127.0.0.1:3000/api/ping
+curl --noproxy '*' --fail http://127.0.0.1:3000/api/ping
 ```
 
 Both units print `active`, ports 3000 and 5432 are bound to `127.0.0.1` (and
@@ -369,11 +392,12 @@ Then change the `admin` password in the UI, and store the new one in your
 password manager. The file keeps the initial password: it does not follow your
 change, so from now on the password manager holds the real one. The update
 tool will ask for the new password later, as
-[update a controller](controller-update.md) describes.
+[update a controller](controller-update.md) describes. If it is ever lost,
+[set a new one on the controller](11-troubleshooting.md#the-admin-password-is-lost).
 
 **Check:** the **Ansible Automation** project is present with the objects listed
 in [what the installer creates](#what-the-installer-creates), the **Task
-Templates** page shows [the nine feature tabs](task-tabs.md) beside **All**,
+Templates** page shows [the feature tabs](task-tabs.md) beside **All**,
 and the Key Store shows the SSH key **Target SSH key** by name only.
 **Checks** holds **Ping** and **Health report**. **Reboot** holds **Reboot one target**. Log
 out and back in with the new password.
@@ -478,7 +502,7 @@ behind NAT the default address is the private one; on Azure, see
 | --- | --- | --- |
 | `Requires Ubuntu 24.04.` or `Requires RHEL, AlmaLinux or Rocky Linux 9.4 or later.` | The other installer is the one for this VM | Run the installer for your operating system |
 | `Requires Enterprise Linux 9.4 or later for python3.12 and the postgresql:16 stream` | The VM is at 9.3 or older | `sudo dnf -y upgrade`, reboot, run it again; register RHEL first |
-| `Existing state: PATH. This installer runs only on a fresh VM` | Something is already installed, or an earlier run stopped part way | Return to the clean snapshot from Stage 0, or read [installer interrupted or failed](11-troubleshooting.md#installer-interrupted-or-failed) |
+| `Existing state: PATH. This installer runs only on a fresh VM` | Something is already installed, or an earlier run stopped part way | Return to the clean snapshot from Stage 0, or [start over](#start-over-after-a-stop) |
 | `Pass --editor USER when not running through sudo.` | You ran it from a root shell | Run it with `sudo` as your administrator, or pass `--editor` |
 | `The Semaphore service cannot read a lab folder at ...` | `--lab-dir` names a folder the service cannot see | Choose a path such as `/srv/ansible-lab` |
 | `SHA-256 mismatch for ...` | A proxy or captive portal changed the download | Fix the network path and run `--apply` again; never edit the checksum |
@@ -487,6 +511,63 @@ behind NAT the default address is the private one; on Azure, see
 | `Only the --expose MODE step failed. Do not run the installer again` | Only the optional exposure failed | Fix the cause shown above it, then run the two commands it prints |
 | The tunnel command exits at once | Port 8088 is already in use on your workstation | Use another local port, such as `-L 127.0.0.1:8089:127.0.0.1:3000`, and browse to it |
 | `Permission denied` reading a file under `/etc/semaphore` | Your account is not in the `semaphore` group, by design | Read it with `sudo` |
+
+### Start over after a stop
+
+A run that stopped part way, for example because the SSH session ended, leaves
+files that the installer refuses the next time. Without a clean snapshot to
+return to, fix the cause, then remove what that run made. **This deletes the
+PostgreSQL data, Semaphore's configuration and keys, and the lab folder.** It
+is only for an installation that never finished. It stops and removes nothing
+while an installation still runs, where the installer has not been at work, on
+a controller that it seeded, and on one that already trusts a target's host key.
+
+**Where: the controller, as your administrator.**
+
+```bash
+sudo bash <<'BASH'
+set -euo pipefail
+cd /
+if pgrep -f 'install-controller.*--apply' >/dev/null; then
+  echo 'An installation is still running here; nothing was removed. Wait until it has ended.'
+  exit 1
+fi
+# Only the installer makes both folders, before anything else that it refuses the next time.
+if [[ ! -d /var/cache/ansible-semaphore-guide || ! -d /opt/ansible-venv ]]; then
+  echo 'There is no unfinished installation of the guide here; nothing was removed.'
+  exit 1
+fi
+if [[ -e /etc/semaphore/.guide-project-seeded || -e /etc/semaphore/.practice-project-seeded ||
+      -s /etc/semaphore/known_hosts ]]; then
+  echo 'This controller is installed or in use; nothing was removed.'
+  exit 1
+fi
+# The installer wrote the lab folder's path here, also one given with --lab-dir.
+lab=$(git config --file /etc/semaphore/gitconfig safe.directory) || lab=/opt/ansible-lab
+systemctl disable --now semaphore 2>/dev/null || true
+if command -v apt-get >/dev/null; then
+  export DEBIAN_FRONTEND=noninteractive
+  # After a stop in the middle of a package dpkg can still be at work, and apt refuses until this has run.
+  for _ in {1..12}; do dpkg --configure -a </dev/null && break; sleep 10; done
+  apt-get -o DPkg::Lock::Timeout=600 purge -y postgresql-16 postgresql-common </dev/null
+  rm -rf /etc/postgresql /var/lib/postgresql
+else
+  systemctl disable --now postgresql 2>/dev/null || true
+  find /var/lib/pgsql/data -mindepth 1 -delete
+fi
+rm -rf "$lab" /etc/semaphore /var/lib/semaphore /usr/local/bin/semaphore \
+  /etc/systemd/system/semaphore.service
+systemctl daemon-reload
+if getent passwd semaphore >/dev/null; then userdel semaphore; fi
+# Last, so that these commands can be run again when one of them stopped.
+rm -rf /opt/ansible-venv
+echo 'Removed what the unfinished installation made. Run the installer again.'
+BASH
+```
+
+Then run the installer with the same options as before, or
+`sudo bash controller/first-boot.sh` on a VM that installs itself at first
+boot.
 
 ## Concept
 

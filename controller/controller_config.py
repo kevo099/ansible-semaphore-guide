@@ -36,10 +36,13 @@ def make_config():
             "GIT_CONFIG_GLOBAL": "/etc/semaphore/gitconfig",
             "ANSIBLE_HOST_KEY_CHECKING": "True",
             # This replaces the lab ansible.cfg's ssh_args, so it repeats their connection
-            # reuse. With home_dir_mode user_home, the control sockets go to ~/.ansible/cp
+            # reuse. A machine that has not answered for two minutes fails; without that, one
+            # that went away held its job, and every job behind it, for up to two hours.
+            # With home_dir_mode user_home, the control sockets go to ~/.ansible/cp
             # in the service's home, /var/lib/semaphore, which its unit lets it write.
             "ANSIBLE_SSH_ARGS": (
                 "-o ControlMaster=auto -o ControlPersist=60s "
+                "-o ServerAliveInterval=15 -o ServerAliveCountMax=8 "
                 "-o UserKnownHostsFile=/etc/semaphore/known_hosts "
                 "-o StrictHostKeyChecking=yes"
             ),

@@ -47,6 +47,11 @@ invisible to a non-member. Project creation was admin-only in the tested
 configuration. Allowed role-probe tasks also completed successfully; the owner
 deletion was checked by a subsequent 404.
 
+The template decides what a Task Runner may change in a run: the limit, the
+branch and the CLI arguments through its prompts and, since 2.19.19, extra
+variables through its survey. The API answers 400 to a variable that the survey
+does not declare; in 2.19.12 a run could set any.
+
 Treat **Guest as “can read everything except secret values.”** Guests can read
 task output, Key Store names, the team list and **download the project backup**.
 Key Store reads and the backup did not return the stored credential canary.
@@ -82,7 +87,7 @@ This exercise creates one local user, one token and practice task records.
 
 Refresh, open **Task Templates**, launch the Ping template and choose **Run**.
 Read its completed output: verify the intended target, `changed=0`, no failures.
-Check that template editing is unavailable. The UI labels come from the pinned
+Check that template editing is unavailable. The UI labels come from the 2.19.12
 source; the campaign tested role enforcement through separate API sessions.
 The browser exercise above was not independently recorded in that campaign.
 
@@ -205,7 +210,7 @@ handling, including the tested space-splitting limit on variable-group `var`.
 
 Native external **Secret Storage**, including the Vault/OpenBao UI integration,
 is **paid only** in 2.19.12. It is separate from Ansible Vault files and the
-custom task-JWT integration. The pinned Community source disables those native
+custom task-JWT integration. The 2.19.12 Community source disables those native
 feature flags; this chapter does not teach that paid path.
 
 ## Do: prepare TOTP recovery before enrolment
@@ -249,7 +254,7 @@ python3 -m json.tool /etc/semaphore/config.json >/dev/null && systemctl restart 
 ```
 
 The API enrolment issuer is always **Semaphore**, regardless of `app_name`.
-The pinned CLI has a separate issuer setting; that CLI flow was not tested here.
+The 2.19.12 CLI has a separate issuer setting; that CLI flow was not tested here.
 E-mail one-time codes are **paid only**: the source has a verification stub;
 the campaign did not test that path.
 
@@ -275,7 +280,7 @@ through `POST /api/auth/verify` permits a working authenticated session.
 Confirm you reach your account after entering the correct code.
 
 Keep this recovery route available: the administrator can remove the affected
-user's TOTP with **`DELETE /api/users/USER_ID/2fas/totp/TOTP_ID`**. The pinned
+user's TOTP with **`DELETE /api/users/USER_ID/2fas/totp/TOTP_ID`**. The 2.19.12
 source permits self or admin removal. The campaign used that DELETE route
 because no recovery code was returned; a fresh password-only login then worked.
 Read the enrolment ID privately; never copy its seed into a support message.
@@ -288,7 +293,7 @@ as routine cleanup.
 
 ## Concept: sign-in is not project access
 
-OIDC and LDAP are also observed Community capabilities in this release. Prefer
+OIDC and LDAP are also observed Community capabilities in 2.19.12. Prefer
 OIDC; the [identity-providers appendix](appendices/identity-providers.md) covers
 the isolated exercise and LDAP's certificate, account-collision and outage
 limits. After any sign-in method, assign project membership deliberately and

@@ -1,0 +1,308 @@
+---
+# What the vendor's fixes would take from this machine: sudo rules, open ports, programs,
+# passwords. It is worked out from the scan above and from the machine, and changes nothing.
+# STIG audit prints the list, so that it can be done in time. STIG apply prints it too and
+# refuses while the first part of it is not empty.
+
+# The STIG on Enterprise Linux gives every password already set a maximum age, counted
+# from the day it was set. An older one ends with the fixes: SSH then refuses the
+# account's key as well, and an apply could not even restart the machine. This prints
+# the accounts whose password would end within a week and its age, never a hash.
+- name: Look for accounts whose password the fixes would end
+  ansible.builtin.command:
+    argv:
+      - awk
+      - '-F:'
+      - -v
+      - today={{ ansible_facts['date_time']['epoch'] | int // 86400 }}
+      - -v
+      - max={{ stig_report.password_max_age.days or 60 }}
+      - '$2 !~ /^[!*]/ && $3 > 0 && today - $3 >= max - 7 {print $1 ":" (today - $3)}'
+      - /etc/shadow
+  register: stig_passwords
+  changed_when: false
+  when: stig_report.password_max_age.set_by_fixes
+
+# The fixes switch off every sudo rule without a password, such as the one a cloud image
+# gives its administrator. This prints the accounts that have a password and a rule that
+# asks for it, which stays; with a minus sign those that can use sudo only until then; and
+# the files with the rules that go. Accounts of a directory such as Entra ID are not listed,
+# except the one this run logs in with, whose password only the directory knows.
+- name: Look who keeps sudo when the rules without a password are gone
+  ansible.builtin.shell: |
+    set -o pipefail
+    awk -F: 'NR == FNR {if ($3 >= 1000 && $3 < 60000) person[$1]; next}
+             $1 == "{{ stig_login }}" {here = 1}
+             $1 in person || $1 == "{{ stig_login }}" {print $1 ":" ($2 == "" || $2 ~ /^[!*]/ ? "none" : "set")}
+             END {if (!here) print "{{ stig_login }}:set"}' /etc/passwd /etc/shadow |
+      while IFS=: read -r name password; do
+        rules=$(sudo -l -U "$name" | grep -E '^ +\(.*ALL$')
+        if [ "$password" = set ] && [ -n "$(grep -v NOPASSWD <<< "$rules")" ]; then echo "$name"
+        elif [ -n "$rules" ]; then echo "-$name"; fi
+      done
+    grep -lsE '^[^#]*(NOPASSWD|!authenticate)' /etc/sudoers /etc/sudoers.d/* || true
+  args:
+    executable: /bin/bash
+  environment:
+    LC_ALL: C
+  register: stig_sudo
+  changed_when: false
+  when: "'sudo' in stig_report.fixes_would"
+
+# With the STIG's crypto policy, SSH on Enterprise Linux accepts no Ed25519 key.
+- name: Look for accounts that log in with an Ed25519 key only
+  ansible.builtin.shell: |
+    set -o pipefail
+    getent passwd | while IFS=: read -r name _ _ _ _ home _; do
+      if grep -qs ssh-ed25519 "$home/.ssh/authorized_keys" && ! grep -qE 'ssh-rsa|ecdsa-sha2' "$home/.ssh/authorized_keys"; then
+        echo "$name"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: stig_ed25519
+  changed_when: false
+  when: "'crypto' in stig_report.fixes_would"
+
+# The boot ID is new at every start and differs between any two machines. The
+# lookup reads it where Ansible runs, so the same value means this host is the
+# controller the run comes from. Its reboot would stop an apply before the second
+# scan and leave the task without a result, so it is left for its own terminal.
+# On Ubuntu a restart of its services would end the run as well; see stig/apply.yml.
+- name: Read the boot ID
+  ansible.builtin.slurp:
+    src: /proc/sys/kernel/random/boot_id
+  register: stig_boot_id
+
+- name: Recognize the controller this run comes from
+  ansible.builtin.set_fact:
+    stig_is_controller: >-
+      {{ (stig_boot_id.content | b64decode | trim) ==
+         (lookup('ansible.builtin.file', '/proc/sys/kernel/random/boot_id') | trim) }}
+
+# The fixes start firewalld, which then lets in SSH and Cockpit, and fapolicyd, which stops
+# a program that no package installed at its next start. The services keep running at first,
+# so an apply would end green on a machine whose applications nobody reaches any more.
+# Where one of the two runs already, the fixes leave its ports or its trusted files alone.
+# fapolicyd goes by the file that a link leads to. The Python of a virtual environment leads to a
+# file of a package, and then it is the rest of its folder that has to be trusted. It lets every
+# program read and write settings, keys, logs and data, which a service also names in its command.
+- name: Look for ports that other machines reach while no firewall runs
+  ansible.builtin.shell: systemctl --quiet is-active firewalld || ss -Htlnp # noqa: command-instead-of-module
+  register: stig_listening
+  changed_when: false
+  when: "'firewalld' in stig_report.fixes_would"
+
+- name: Look for services that run a file no package installed
+  ansible.builtin.shell: |
+    set -o pipefail
+    systemctl --quiet is-active fapolicyd && exit
+    systemctl list-units --type=service --state=running --plain --no-legend | cut -d' ' -f1 |
+      xargs systemctl show --property=ExecStart --value | tr ' ' '\n' | sed -n 's/^argv\[\]=//; /^\//p' | sort -u |
+      while read -r file; do
+        case $file in
+          /run/*|/var/run/*|/var/log/*|/dev/*|/proc/*|/sys/*|*.pid|*.log|*.lock|*.sock|*.db|*.sqlite|*.sqlite3) continue;;
+          *.json|*.y*ml|*.conf|*.cfg|*.cnf|*.ini|*.toml|*.xml|*.env|*.properties|*.pem|*.crt|*.key) continue;;
+        esac
+        rpm -qf "$file" > /dev/null 2>&1 && continue
+        noted=$(readlink -f -- "$file")
+        if ! rpm -qf "$noted" > /dev/null 2>&1; then file=$noted
+        elif rpm -qf "${file%/*}" > /dev/null 2>&1; then continue
+        else noted=$(readlink -f -- "${file%/*}")/; fi
+        if [ -f "$file" ] && ! grep -rqsF -- "$noted" /etc/fapolicyd; then echo "$file"; fi
+      done | sort -u
+  args:
+    executable: /bin/bash
+  register: stig_service_files
+  changed_when: false
+  when:
+    - "'fapolicyd' in stig_report.fixes_would"
+    # Chapter 9 has the controller's own rules, and its jobs keep running without them.
+    - not stig_is_controller
+
+# For a disk that is mounted without a line in /etc/fstab the fixes write one, with the name its
+# device has today and without nofail. When a later start does not find that name, it waits for it
+# without end, and nobody can log in. This chooses the mounts as the vendor's fix does: a folder that
+# is mounted a second time, as Podman does with its storage, is DEVICE[PATH], which only earlier
+# versions of the content write as well.
+- name: Look for mounted disks without a line in /etc/fstab
+  ansible.builtin.shell: |
+    set -o pipefail
+    findmnt --raw --noheadings --output TARGET,SOURCE | sed -n 's|^\(/[^ ][^ ]*\) \(/dev/.*\)|\1 \2|p' |
+      while read -r mount device; do
+        if [[ $mount =~ ^/(boot|efi) ]] || findmnt --fstab --noheadings --mountpoint "$mount" > /dev/null; then continue; fi
+        if [[ $device == *\[*\] ]] && grep -q "mounts of a file system subtree" {{ stig_datastream }}; then continue; fi
+        echo "$mount"
+      done | sort -u
+  args:
+    executable: /bin/bash
+  register: stig_unlisted_mounts
+  changed_when: false
+  when: "'fstab' in stig_report.fixes_would"
+
+# The fixes take these packages off, and an NFS share is then not mounted at the next start. nfs-utils
+# needs gssproxy, so the rule about either of them takes both.
+- name: Look for network shares that need a package the fixes remove
+  ansible.builtin.shell: |
+    set -o pipefail
+    { findmnt --types nfs,nfs4 --raw --noheadings --output TARGET
+      findmnt --fstab --types nfs,nfs4 --raw --noheadings --output TARGET; } | sort -u
+  args:
+    executable: /bin/bash
+  register: stig_shares
+  changed_when: false
+  failed_when: false
+  when: stig_report.fixes_remove | default([]) | intersect(['gssproxy', 'nfs-common', 'nfs-utils']) | length > 0
+
+# After the fixes the audit service takes the machine to single-user mode when 5 % are left.
+- name: Look how full the file system with the audit log is
+  ansible.builtin.command:
+    argv: [df, '--output=pcent,target', /var/log/audit]
+  register: stig_audit_space
+  changed_when: false
+  failed_when: false
+  when: "'audit' in stig_report.fixes_would"
+
+# The fixes set up authselect only where nobody changed a file of the package pam, and touch no
+# file of a configuration that is not valid any more.
+- name: Look whether another product changed the PAM files
+  ansible.builtin.shell: |
+    if authselect check > /dev/null 2>&1; then exit 0; fi
+    if authselect current > /dev/null 2>&1 || ! rpm --quiet --verify pam; then echo changed; fi
+  register: stig_pam
+  changed_when: false
+  when: "'authselect' in stig_report.fixes_would"
+
+- name: List what has to be done before the fixes, and what is good to know
+  vars:
+    stig_days: >-
+      {{ stig_report.password_max_age.days or 60 }} days{{ '' if stig_report.password_max_age.days
+         else ', assumed because the scan does not state it' }}
+    # The accounts whose password would end within a week, each with its age in days.
+    stig_ending: "{{ dict(stig_passwords.stdout_lines | default([]) | map('split', ':')) }}"
+    stig_own_age: "{{ stig_ending[stig_login] | default('') }}"
+    # The job sets a new hash of the password, which sets its date anew. It uses the account's own
+    # sudo, so it also works where the fixes took sudo from the administrator, in Lab and in Prod.
+    stig_renew: >-
+      In Semaphore, run {{ 'Prod · ' if 'prod' in groups and 'lab' not in groups else '' }}Set the sudo password
+      with {{ inventory_hostname }} in Limit, and type the same shared password twice. If that has fewer than
+      15 characters, give every machine a new one.
+    stig_password_first: >-
+      The password of {{ stig_login }}, the account this run logs in with, is {{ stig_own_age }}
+      days old, and the fixes give every password a maximum age of {{ stig_days }}. Ansible would lose this machine
+      at once or within a week. Set the password again. {{ stig_renew }}
+    stig_root_first: >-
+      This run logs in as root, and the fixes switch off every SSH login of root. Prepare svc_ansible on this machine
+      with controller/onboard-target.sh, and let the inventory name that account.
+    stig_ed25519_only: "{{ stig_ed25519.stdout_lines | default([]) }}"
+    stig_own_key_first: >-
+      {{ stig_login }}, the account this run logs in with, has only an Ed25519 key, and SSH refuses it after the fixes.
+      Give it an RSA key, and check that a job still runs with that one.
+    stig_kept: "{{ stig_sudo.stdout_lines | default([]) | reject('match', '[/-]') | list }}"
+    stig_own_kept: "{{ stig_kept | select('equalto', stig_login) | list }}"
+    stig_admins: "{{ stig_kept | reject('equalto', 'svc_ansible') | list }}"
+    stig_sudo_files: "{{ stig_sudo.stdout_lines | default([]) | select('match', '/') | list }}"
+    # The account the machine was made with. Somebody who signs in with Entra ID types its name too.
+    stig_local: >-
+      {{ stig_sudo.stdout_lines | default([]) | select('match', '-') | map('regex_replace', '^-', '')
+         | reject('equalto', 'svc_ansible') | first | default('LOCAL_ADMIN') }}
+    stig_sudo_first: >-
+      The fixes switch off every sudo rule without a password, here in {{ stig_sudo_files | join(', ') }}, and then no
+      administrator can use sudo. While it still asks for nothing, give a local administrator a password that you know:
+      sudo passwd {{ stig_local }}{{ ', and put the account in the group whose rule stays: sudo usermod -aG wheel '
+      ~ stig_local if ansible_facts['os_family'] == 'RedHat' else '' }}.
+    stig_own_sudo_first: >-
+      {{ stig_login }}, the account this run logs in with, has no sudo rule that asks for its password, and the fixes
+      switch off every other. Give it one, such as {{ stig_login }} ALL=(ALL:ALL) ALL, and check that a job still runs.
+    # Port and program of each socket that other machines reach. firewalld lets in 22 and 9090
+    # by itself, and 111 is rpcbind's, which is no application.
+    stig_sockets: >-
+      {{ stig_listening.stdout | default('')
+         | regex_findall('(?m)^LISTEN +[0-9]+ +[0-9]+ +(?!127\.|\[::1\]|\[::ffff:127\.)[^ ]+:([0-9]+) +[^ ]+(?: +users:\(\("([^"]+)")?')
+         | rejectattr('0', 'in', ['22', '111', '9090']) }}
+    stig_ports: "{{ stig_sockets | map(attribute='0') | unique }}"
+    stig_reached: >-
+      {{ stig_sockets | map('join', '/tcp (') | map('regex_replace', '$', ')') | map('replace', ' ()', '') | unique }}
+    stig_firewall_first: >-
+      The fixes start a firewall that lets in SSH and closes every other port, and other machines reach these now:
+      {{ stig_reached | join(', ') }}. Start it yourself, with the ports that must stay open: sudo dnf install -y firewalld
+      && sudo firewall-offline-cmd --add-port={{ stig_ports | join('/tcp --add-port=') }}/tcp && sudo systemctl enable
+      --now firewalld. Then check them from another machine.
+    stig_unpackaged: "{{ stig_service_files.stdout_lines | default([]) }}"
+    stig_trust_first: >-
+      The fixes start fapolicyd, which stops programs that no package installed, and services here run {{
+      stig_unpackaged | join(', ') }}. Trust each of their folders (move one below /home or /tmp to /opt: where those are
+      file systems of their own, the fixes let nothing start there): sudo dnf install -y fapolicyd &&
+      sudo fapolicyd-cli --file add FOLDER/ --trust-file NAME.
+    stig_unlisted: "{{ stig_unlisted_mounts.stdout_lines | default([]) }}"
+    stig_disks_first: >-
+      These are mounted and have no line in /etc/fstab: {{ stig_unlisted | join(', ') }}. The fixes would write one with the
+      name the device has today, and the machine does not start any more when that name is missing. Add a line for each
+      yourself, with UUID= or another lasting name and the option nofail, or unmount it. For a folder that is mounted a
+      second time, such as Podman's storage, the line is FOLDER FOLDER none bind,nofail 0 0. Check with sudo findmnt --verify.
+    stig_removed: "{{ stig_report.fixes_remove | default([]) }}"
+    stig_mounted_shares: "{{ stig_shares.stdout_lines | default([]) }}"
+    stig_share_rules: >-
+      {{ stig_removed | intersect(['gssproxy', 'nfs-common', 'nfs-utils']) | sort | map('regex_replace', '^(.+)$', 'package_\1_removed') }}
+    stig_shares_first: >-
+      The fixes remove the NFS client, and then these network shares are not mounted at the next start:
+      {{ stig_mounted_shares | join(', ') }}. To keep them, leave {{ stig_share_rules | join(' and ') }} out with an
+      exceptions file, as chapter 9 shows.
+    stig_full: "{{ stig_audit_space.stdout | default('') | regex_findall('([0-9]+)% +(/.*)') | first | default(['0', '']) }}"
+    stig_space_first: >-
+      The file system {{ stig_full[1] }} is {{ stig_full[0] }}% full and holds the audit log. After the fixes the audit service
+      takes the whole machine off the network when 5% are left, and the fixes themselves need room there. Make room or enlarge it.
+    stig_others: "{{ stig_ending | reject('equalto', stig_login) | list }}"
+    stig_sudo_note: >-
+      The fixes switch off the sudo rules without a password in {{ stig_sudo_files | join(', ') }}.
+      {{ stig_admins | join(', ') }} can use sudo with a password; make sure that somebody knows it.{{
+      ' Administrators with Entra ID then type su - ' ~ stig_admins | first ~ ' first, because their own sudo asks for a
+      sign-in in the browser.'
+      if stig_sudo_files | select('search', 'aad') | list else '' }}
+    stig_others_note: >-
+      The fixes give every password a maximum age of {{ stig_days }}, and these are older or will be within a week:
+      {{ stig_others | join(', ') }}. At its next login each account must type its current password and set a new one. Make
+      sure somebody knows it, or set it now.
+    stig_keys_note: >-
+      {{ stig_ed25519_only | reject('equalto', stig_login) | join(', ') }}: only an Ed25519 key can log in, and SSH refuses
+      it after the fixes. Add an RSA key first.
+    stig_removed_note: >-
+      The fixes remove these packages: {{ stig_removed | join(', ') }}. If this machine needs one, leave its rule,
+      package_NAME_removed, out with an exceptions file.
+    stig_pam_note: >-
+      Another product changed the PAM files, so the fixes will leave the rules about logins alone. To close those too, first
+      make the profile in chapter 9, Machines whose PAM files another product changed.
+    stig_fips_note: >-
+      The fixes switch on FIPS mode. On an Azure VM first make the setting that Run Command needs then; docs/platform-azure.md
+      has it.
+  ansible.builtin.set_fact:
+    stig_renew_password: "{{ stig_renew }}"
+    stig_first: >-
+      {{ ([stig_root_first] if stig_login == 'root' and 'root' in stig_report.fixes_would else [])
+         + ([stig_own_key_first] if stig_login in stig_ed25519_only else [])
+         + ([stig_password_first] if stig_own_age else [])
+         + ([stig_own_sudo_first] if stig_sudo_files and not stig_own_kept and stig_login != 'root' else [])
+         + ([stig_sudo_first] if stig_sudo_files and not stig_admins else [])
+         + ([stig_firewall_first] if stig_reached else [])
+         + ([stig_trust_first] if stig_unpackaged else [])
+         + ([stig_disks_first] if stig_unlisted else [])
+         + ([stig_shares_first] if stig_mounted_shares else [])
+         + ([stig_space_first] if stig_full[0] | int >= 85 else []) }}
+    stig_also: >-
+      {{ ([stig_sudo_note] if stig_sudo_files and stig_admins else [])
+         + ([stig_others_note] if stig_others else [])
+         + ([stig_keys_note] if stig_ed25519_only | reject('equalto', stig_login) | list else [])
+         + ([stig_removed_note] if stig_removed else [])
+         + ([stig_pam_note] if stig_pam.stdout | default('') else [])
+         + ([stig_fips_note] if 'fips' in stig_report.fixes_would else []) }}
+
+# With the counts in its first line, this last part of an audit is the overview of all machines.
+- name: Say what to do before STIG apply
+  ansible.builtin.debug:
+    msg: >-
+      {{ [inventory_hostname ~ ': ' ~ stig_report.failed_by_category.values() | sum ~ ' rules fail, '
+          ~ stig_report.failed_by_category['CAT I'] ~ ' of them CAT I. '
+          ~ ('BEFORE STIG APPLY do this on it; the apply refuses until then'
+             if stig_first else 'Nothing has to be done before STIG apply')]
+         + range(1, stig_first | length + 1) | map('string') | zip(stig_first) | map('join', '. ') | list
+         + ['Good to know: '] | product(stig_also) | map('join') | list }}

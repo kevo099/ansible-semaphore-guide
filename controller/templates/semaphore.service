@@ -30,4 +30,7 @@ AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 [Install]
-WantedBy=multi-user.target
+# Ubuntu's PostgreSQL package updates by stopping the cluster unit and starting it again.
+# Requires= stops Semaphore with it; only the second name here starts Semaphore again.
+# Enterprise Linux restarts its unit instead, which restarts Semaphore too.
+WantedBy=multi-user.target postgresql@16-main.service

@@ -15,7 +15,9 @@ a shared link opens the same steps.
 
 ## Open it
 
-- **From a clone of the guide:** open `site/index.html` in a browser.
+- **On your workstation:** open `site/index.html` in a browser, from a clone of
+  the guide or from its ZIP file: on the repository's page, choose **Code →
+  Download ZIP** and unpack it.
 - **From a web server:** copy the four files of this folder, `index.html`,
   `setup.css`, `plan.js` and `setup.js`, to any folder a web server serves.
   There is nothing to build and nothing to configure, and the page loads

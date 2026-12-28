@@ -201,10 +201,11 @@ oscap info /usr/share/xml/scap/ssg/content/ssg-almalinux9-ds.xml
 
 On Rocky Linux the data stream is `ssg-rl9-ds.xml`. Its `stig` profile is
 titled for RHEL 9: it is the DISA RHEL 9 STIG as Rocky packages it, not a
-separate Rocky STIG.
+separate Rocky STIG. On Oracle Linux it is `ssg-ol9-ds.xml`, with the DISA STIG
+for Oracle Linux 9.
 
-Start with an assessment of an available profile. Do not point an Alma or
-Rocky guest at RHEL's datastream to obtain a preferred label. If a generated vendor
+Start with an assessment of an available profile. Do not point an Alma, Rocky
+or Oracle guest at RHEL's datastream to obtain a preferred label. If a generated vendor
 fix behaves unexpectedly, preserve the evidence and investigate that exact
 content. Do not mask reboot commands, disable SELinux or suppress a finding
 simply to get a green task.
@@ -225,17 +226,29 @@ python3 scripts/summarize_xccdf.py /path/to/after.xml --findings /path/to/after-
 ```
 
 Besides the counts, its JSON names the content the scan measured (`content`,
-with the STIG release the content states), counts the failing rules by DISA
-severity category (`failed_by_category`: CAT I for `high`, CAT II for `medium`,
-CAT III for `low`) and lists the failing CAT I rules (`failed_cat_i`).
+with the STIG release the content states), counts the failing rules by severity
+(`failed_by_category`: CAT I for `high`, CAT II for `medium`, CAT III for
+`low`) and lists the CAT I rules that fail (`failed_cat_i`) and those the scan
+did not decide (`undecided_cat_i_ids`).
 `--findings` writes every rule that still needs a reader, with the outcome
 `fail`, `error`, `unknown` or `notchecked`, to a CSV file, most severe first:
-category, severity, outcome, STIG ID, rule ID and title. The STIG ID comes from
-the content. RHEL's, AlmaLinux's and Ubuntu's content name one for nearly every
-rule, and DISA's own benchmarks for every rule; Rocky Linux's data stream names
-none, so its rows carry the rule ID only. The STIG playbooks write this file
-beside each fetched report, as `audit-findings.csv`, `before-findings.csv` and
-`after-findings.csv`.
+category, severity, outcome, STIG ID, rule ID, title and
+[next step](#what-each-open-rule-needs-next). The STIG ID comes from the
+content. RHEL's, AlmaLinux's, Oracle Linux's and Ubuntu's content name one for
+nearly every rule, and DISA's own benchmarks for every rule; Rocky Linux's data
+stream names none, so its rows carry the rule ID only. The STIG playbooks write
+this file beside each fetched report, as `audit-findings.csv`,
+`before-findings.csv` and `after-findings.csv`.
+
+**A vendor's rating is not DISA's category.** The severity comes from the
+content, and a vendor rates some rules differently. In the files kept from 13
+November 2026, 12 of the 213 RHEL 9 rules that were open in both scans had
+another category in DISA's file, and 8 of 47 on Ubuntu. One hardened RHEL
+machine had two failing CAT I rules by the vendor's rating and four by DISA's.
+The first column of the findings file is therefore headed `vendor_category`, and
+`category` only after a scan with DISA's file. For a report, take the categories
+from [a scan with DISA's file](#scan-with-a-local-scap-content-file), which
+exists for RHEL 9, Oracle Linux 9 and Ubuntu 24.04, or from DISA's STIG itself.
 
 If the XML contains multiple assessments, supply an exact `--result-id`.
 The helper distinguishes result instances from unique rule IDs. One rule can
@@ -258,14 +271,15 @@ report. No compliance percentage is calculated.
 After remediation, check `systemctl --failed` and the crypto policy before
 trusting the host again. In the verification run, one vendor STIG pass with a
 reboot left `sssd.service` failed on Ubuntu 24.04, because no SSSD domain was
-configured. The STIG enables `rngd.service`, which failed on a RHEL 9.8 VM with
+configured. Its rule, `UBTU-24-100660`, stays open until SSSD has a domain of yours.
+Without one, record an exception, and `sudo systemctl disable --now sssd` with
+`sudo systemctl reset-failed sssd` keeps the Health report from naming it. The STIG enables `rngd.service`, which failed on a RHEL 9.8 VM with
 no hardware entropy source and ran normally on Rocky Linux with a VirtIO RNG
 device ([the Proxmox page](platform-proxmox.md#do-give-enterprise-linux-guests-a-virtio-rng)). RHEL and AlmaLinux switched to the
 `FIPS:STIG` crypto policy and kept FIPS mode disabled, and AlmaLinux then
 offered only RSA and ECDSA host keys. Rocky Linux also switched to `FIPS:STIG`;
-its FIPS mode and host-key offer were not checked. Ubuntu's USG accepted the
-`disa_stig` profile used by the seeded STIG lessons; that channel's
-`benchmarks.json` lists it as an alias of `stig-v1r1`.
+its FIPS mode and host-key offer were not checked. On Ubuntu that run used the
+profile `disa_stig`, an alias of `stig-v1r1`.
 
 Record the content version with every result. The verification used SCAP
 Security Guide 0.1.82 on RHEL 9.8 and Rocky Linux 9.8, 0.1.81 on AlmaLinux 9.8,
@@ -277,30 +291,40 @@ result as, for example, "64 failing rules with USG `stig-v1r1`", not "STIG
 compliant", and check `benchmarks.json` and the installed `scap-security-guide`
 version before comparing results over time.
 
-Every STIG run now prints the release its content states, for example
-`STIG release V2R9: profile 'DISA STIG for Red Hat Enterprise Linux 9' in
-'Guide to the Secure Configuration of Red Hat Enterprise Linux 9' 0.1.82`.
-Compare it with the release DISA lists for the system. On 13 November 2026 the
-packaged content and DISA's files of 30 September compared like this
+Every STIG run prints the release its content states, for example
+`STIG release V2R10: profile 'DISA STIG for Red Hat Enterprise Linux 9' in
+'Guide to the Secure Configuration of Red Hat Enterprise Linux 9' 0.1.83`.
+Compare it with the release DISA lists for the system. The vendors' packages and
+DISA's files of 25 December 2026 look like this. The comparison by STIG ID is
+from 13 November, with version 0.1.82 of the SCAP Security Guide
 ([record](validation/2026-11-stig-content.md)):
 
 | System | What the vendor's `stig` profile is | DISA's current STIG | Compared by STIG ID |
 | --- | --- | --- | --- |
-| RHEL 9 | Red Hat's SCAP Security Guide 0.1.82, states V2R9 | V2R10, 445 rules | 439 of the 445 have a rule in the profile. Missing: three that V2R10 added, one of them CAT I (`RHEL-09-672055`), and three older ones. Ten of the 439 have no automated check, and 37 no automatic fix. |
-| AlmaLinux 9 | The same 481 rules, titled "DISA STIG for AlmaLinux OS 9", states V2R9 | AlmaLinux OS 9 V1R8, 439 rules with `ALMA-09` IDs | The profile names only `RHEL-09` IDs. It is the RHEL 9 STIG applied to AlmaLinux; DISA has no AlmaLinux V2R9. |
-| Rocky Linux 9 | The same 481 rules, titled for RHEL 9, states V2R9 | No Rocky Linux STIG was verified | The data stream names no STIG IDs, so its results list rules by rule ID. |
-| Ubuntu 24.04 | Ubuntu Security Guide 24.04.8, profile `stig-v1r1`, states V1R1 | V1R7, 195 rules | Not compared rule by rule. The release alone is six behind. |
+| RHEL 9 | SCAP Security Guide 0.1.83 states V2R10. Version 0.1.82 states V2R9. | V2R10, 445 rules | 0.1.82 has a rule for 439 of the 445. Of the six others, 0.1.83 adds the three that V2R10 brought, one of them CAT I (`RHEL-09-672055`). Of the 439, eight have no automated check, two only a script, and 37 no automatic fix. |
+| AlmaLinux 9 | 0.1.82, titled "DISA STIG for AlmaLinux OS 9", states V2R9 | AlmaLinux OS 9 V1R8, 439 rules with `ALMA-09` IDs | The profile has RHEL's rules and names only `RHEL-09` IDs. It is the RHEL 9 STIG applied to AlmaLinux; DISA has no AlmaLinux V2R9. |
+| Rocky Linux 9 | 0.1.83, titled for RHEL 9, states V2R10 | No Rocky Linux STIG was verified | The data stream names no STIG IDs, so its results list rules by rule ID. |
+| Oracle Linux 9 | 0.1.82, titled "DISA STIG for Oracle Linux 9", states V1R6 | V1R7 | Names `OL09` IDs. Not compared rule by rule. |
+| Ubuntu 24.04 | Ubuntu Security Guide 24.04.9 has V1R6 as `stig-v1r6`, and still V1R1 as `stig-v1r1` | V1R7, 195 rules | Not compared rule by rule. |
+
+In December the scan and the fixes ran on RHEL 9.8 with both versions; Red Hat
+built 0.1.83 on December 2. The two script checks need the package
+`openscap-engine-sce`, which the STIG playbooks install since `v1.17.0`. One of them, for `RHEL-09-672020`, only runs
+`update-crypto-policies --check`. DISA's file also wants the files in
+`/etc/crypto-policies/back-ends` to be links and rates the rule CAT I, so the same
+machine can pass the vendor's check and fail DISA's.
 
 The vendor's profile automates more of the STIG than DISA's own SCAP benchmark,
 which checks 393 of the 445 RHEL 9 rules, and it carries fixes, which DISA's
-does not. It follows DISA by one release or more, and on AlmaLinux and Rocky
-Linux it is the RHEL STIG. Where an assessor names a release, scan with DISA's
-file for that release as well and read the manual rules by hand.
+does not. It often follows DISA by one release or more, and on AlmaLinux and
+Rocky Linux it is the RHEL STIG. Where an assessor names a release, scan with
+DISA's file for that release as well and read the manual rules by hand.
 
 A first remediation can install packages that make additional checks
 applicable. A second scan can therefore expose failures that were previously
-not applicable. Investigate the transition instead of assuming the host became
-less secure merely because the raw fail count increased.
+not applicable. On Enterprise Linux **STIG apply** runs the fixes twice for that reason.
+Investigate the transition instead of assuming the host became less secure
+merely because the raw fail count increased.
 
 ## The seeded STIG templates
 
@@ -314,6 +338,7 @@ folder, content folder and Semaphore tab:
 | RHEL 9 | `playbooks/stig/rhel/9/` | `content/rhel/9/` | **STIG · RHEL 9** |
 | AlmaLinux 9 | `playbooks/stig/almalinux/9/` | `content/almalinux/9/` | **STIG · AlmaLinux 9** |
 | Rocky Linux 9 | `playbooks/stig/rocky/9/` | `content/rocky/9/` | **STIG · Rocky Linux 9** |
+| Oracle Linux 9 | `playbooks/stig/oracle/9/` | `content/oracle/9/` | **STIG · Oracle Linux 9** |
 | Ubuntu 24.04 | `playbooks/stig/ubuntu/24.04/` | `content/ubuntu/24.04/` | **STIG · Ubuntu 24.04** |
 
 Each playbook folder holds `audit.yml` and `apply.yml`. They are short
@@ -326,25 +351,35 @@ inventory groups stay `ubuntu` and `enterprise_linux`, and one host can only
 match one system.
 
 Every tab holds three templates, named after its system, for example
-**RHEL 9 · STIG audit**. The RHEL 9 and Ubuntu 24.04 tabs add a fourth for
-DISA's own benchmark, because DISA publishes SCAP content for those two
-systems only. The templates wrap the operating-system vendor's own STIG tooling
-and content that this chapter walks through by hand: the packaged SCAP Security
-Guide `stig` profile on RHEL, AlmaLinux and Rocky Linux, and the Ubuntu
-Security Guide `disa_stig` profile on Ubuntu.
-The guide adds no rules of its own. On Enterprise Linux two things differ from
-the hand-run commands above. First, the scans omit
-`--fetch-remote-resources`, so a rule whose check lives in a remote vendor
-feed, such as `security_patches_up_to_date`, reports `notchecked`. To fetch
-those feeds, set `stig_fetch_remote_resources` to `true` in a variable group,
-or pass `-e '{"stig_fetch_remote_resources": true}'` from the CLI; the target
-then needs access to them. Second, the remediation is
-`oscap xccdf eval --remediate` with the data stream's own fixes, not the
-packaged Ansible playbook applied on RHEL above.
+**RHEL 9 · STIG audit**. The RHEL 9, Oracle Linux 9 and Ubuntu 24.04 tabs add a
+fourth for DISA's own benchmark, because DISA publishes SCAP content for those
+three systems only. The templates wrap the operating-system vendor's own STIG
+tooling and content that this chapter walks through by hand: the packaged SCAP
+Security Guide `stig` profile on RHEL, AlmaLinux, Rocky Linux and Oracle Linux,
+and on Ubuntu the STIG release that the Ubuntu Security Guide lists as its
+latest. The guide adds no rules of its own.
+
+**On Ubuntu** the name `disa_stig` stays with STIG V1R1 when Canonical adds a
+newer release, as version 24.04.9 of the tool did with V1R6. The templates
+therefore ask `usg` for its latest release; before `v1.17.0` they used that name.
+To stay with one release, set `stig_usg_profile`, for example to `stig-v1r1`, in
+a variable group.
+
+**On Enterprise Linux** two things differ from the hand-run commands above.
+First, the scans omit `--fetch-remote-resources`. AlmaLinux's and Oracle Linux's
+content check `security_patches_up_to_date` with a feed of the vendor's, so that
+rule reports `notchecked`. To fetch the feed, set
+`stig_fetch_remote_resources` to `true` in a variable group, or pass
+`-e '{"stig_fetch_remote_resources": true}'` from the CLI; the target then needs
+access to it. RHEL 9's and Rocky Linux's content have no check for the rule, so
+the setting changes nothing there: assess it by hand, for example from **Patch
+preview**. Second, the remediation is `oscap xccdf eval --remediate` with the
+data stream's own fixes, not the packaged Ansible playbook applied on RHEL
+above.
 
 - **STIG audit** runs on the system's inventory group, `enterprise_linux` or
-  `ubuntu`, and skips the hosts there that run another system; the log names
-  each skipped host and its system. On the hosts it keeps, it installs the
+  `ubuntu`, or on the machines you enter in **Limit** instead, and skips the hosts
+  that run another system; the log names each skipped host and its system. On the hosts it keeps, it installs the
   scanner where missing, runs the assessment, keeps the XML and HTML on the
   target under `/var/log/stig-scans/STAMP/`, fetches them to the
   controller under `stig-reports/<system>/<version>/STAMP/HOST/` in the home of
@@ -354,11 +389,16 @@ packaged Ansible playbook applied on RHEL above.
   `STAMP` is the controller's UTC time when the run started, such as
   `20261019T061020Z`; every host of one run shares it, and so do an apply's
   before and after reports. If no host in the group runs that system, the run
-  stops and says which systems the hosts run. It changes no policy. Ubuntu needs `usg` already
-  installed through your own Ubuntu Pro attachment. Without it, that host fails
-  with an explanation while the other hosts' scans still complete.
+  stops, says which systems the hosts run and names the hosts it could not
+  look at. It changes no policy. On Oracle Linux it can install one more package,
+  `kernel` or `kernel-uek` in the version of the running kernel: Oracle's
+  content looks for that name, and Oracle's cloud image has only the `-core`
+  part. When the repository no longer has that version, patch and restart the
+  machine first. On Ubuntu it installs
+  Canonical's `usg` where the machine is attached to Ubuntu Pro. A machine that is not
+  attached fails with an explanation while the other hosts' scans still complete.
 - **STIG apply (approval required)** scans, applies the vendor remediation with
-  `oscap --remediate` or `usg fix`, and scans again; **STIG apply, allow
+  `oscap --remediate`, twice, or with `usg fix`, and scans again; **STIG apply, allow
   required reboot** also reboots before the second scan. Each changes exactly
   one target per run: its Run dialog asks for that host in **Limit**, for
   example `lab-alma` on the AlmaLinux 9 tab, and for confirmation that a
@@ -374,10 +414,97 @@ packaged Ansible playbook applied on RHEL above.
   halfway; the restart of the controller covers those services. From the CLI
   the same gates are `--limit lab-alma` and `-e '{"stig_confirm": true}'`, plus
   `--ask-vault-pass` if you chose the Vault option for sudo passwords.
-- **STIG audit, DISA SCAP file** (RHEL 9 and Ubuntu 24.04) scans with DISA's
-  benchmark file, which you place in the system's `content/` folder, using the
-  profile in the **DISA SCAP file ·** variable group of that system; see
-  [scan with a local SCAP content file](#scan-with-a-local-scap-content-file).
+- **STIG audit, DISA SCAP file** (RHEL 9, Oracle Linux 9 and Ubuntu 24.04) scans
+  with DISA's benchmark file, which you place in the system's `content/` folder,
+  using the profile in the **DISA SCAP file ·** variable group of that system;
+  see [scan with a local SCAP content file](#scan-with-a-local-scap-content-file).
+
+[The runbook](runbooks.md#harden-machines-with-the-vendors-stig) has the whole day in one
+list, from the patches to the check at the end.
+
+**Before the first apply on a machine, run the audit.** Its last lines name what the
+fixes would take from each machine, with the commands that prevent it:
+
+```text
+lab-alma: 264 rules fail, 10 of them CAT I. BEFORE STIG APPLY do this on it; the apply refuses until then
+1. The fixes switch off every sudo rule without a password, here in ...
+2. The fixes start a firewall that lets in SSH and closes every other port, ...
+Good to know: ...
+```
+
+Do the numbered points on the machine and run the audit again with its name in
+**Limit**. When it says `Nothing has to be done before STIG apply`, take the recovery
+point and start the apply. The apply looks for the same things after its own first scan
+and refuses before the first fix while a point is left. These are what it looks for:
+
+- **`sudo`.** The fixes comment out every rule without a password, such as the one a
+  cloud image gives its administrator. Give a local administrator a password that you
+  know, for example the account the machine was made with. On Enterprise Linux also
+  put it in the group `wheel`, whose rule stays. On Ubuntu it is in the group `sudo`
+  already. You can do this in a session with Entra ID as well, while its `sudo` still
+  asks for nothing:
+
+  ```bash
+  sudo passwd LOCAL_ADMIN
+  sudo usermod -aG wheel LOCAL_ADMIN   # Enterprise Linux only
+  ```
+
+  Then try it, because afterwards this is the way to `sudo`, also for administrators who
+  sign in with Entra ID: `su - LOCAL_ADMIN`, the password, and there `sudo -v`.
+
+- **The password of `svc_ansible`** would end within a week:
+  [passwords get a last day](#passwords-get-a-last-day).
+- **An application.** On Enterprise Linux the fixes close its ports and can keep
+  it from starting: [prepare both first](#a-machine-that-serves-an-application).
+- **Disks.** On Enterprise Linux give every mounted disk a line of its own in
+  `/etc/fstab`, with a lasting name such as `UUID=` and the option `nofail`. For a
+  disk without one the fixes write a line with the name its device has that day.
+  On a test machine that name was gone at the next start, which then waited for it
+  without end.
+- **Network shares.** On Enterprise Linux the fixes remove the NFS client, and a machine
+  that mounts an NFS share would start without it. To keep the share, leave the rules
+  `package_nfs-utils_removed` and `package_gssproxy_removed` out with
+  [an exceptions file](#leave-out-rules-you-have-an-accepted-exception-for): the first
+  package needs the second.
+- **Room for the audit log,** on Enterprise Linux: less than 85 % of its file system
+  in use. [A full one](#the-audit-log-needs-room) stops the machine afterwards.
+
+And these it only names, as good to know:
+
+- **Entra ID login,** or another product that changes logins:
+  [read this first](#machines-whose-pam-files-another-product-changed).
+- **SSH.** On Enterprise Linux an Ed25519 key is refused afterwards. Make sure that you
+  can log in with an RSA key or with Entra ID.
+- **Packages that the fixes remove,** such as `tuned`, `vsftpd` or `tftp-server`.
+- **FIPS mode,** which the fixes switch on for Oracle Linux. On an Azure VM Run
+  Command [needs a setting first](platform-azure.md#optional-do-the-vendor-stig-lessons-on-azure-targets).
+
+Afterwards a terminal on RHEL and AlmaLinux closes ten minutes after your last key press,
+also while a command is running in it, and the command ends with it: run long work as a
+job. The fixes also add `0.us.pool.ntp.mil`, a time server of the US military, to
+`chrony`'s configuration. An Azure VM still takes its time from the host; elsewhere add a
+time server of your own.
+
+If your administrator has lost `sudo` already, `svc_ansible` still has it. Run the
+command from the controller in
+[the runbook](runbooks.md#every-job-on-a-hardened-machine-fails-the-password-has-expired)
+twice, with `sudo passwd ADMIN` and, on Enterprise Linux, with
+`sudo usermod -aG wheel ADMIN` at its end.
+
+**What else stops an apply before the first fix.** The message says what to do:
+
+- The scan skipped more than half of its rules as not applicable. Such a scan is
+  no result: what is left looks like a nearly clean machine. An audit ends with
+  the same warning in capital letters. Rules that only wait for a package do not
+  count, such as the ones for `auditd` on Ubuntu, which the fixes install.
+- [The exceptions file](#leave-out-rules-you-have-an-accepted-exception-for)
+  names a rule that the content does not have.
+- The scan could not be summarized, for example because the lab folder has an
+  older `scripts/summarize_xccdf.py` of yours.
+
+Right above the first fix the log says what is true if the run stops after that
+line: some or all of the fixes are applied, and there is no second scan.
+Ansible's own error does not say so.
 
 From the CLI, run the playbook of the system you mean, for example
 `ansible-playbook playbooks/stig/rhel/9/audit.yml --limit enterprise_linux -K`.
@@ -386,48 +513,364 @@ so when your targets have different sudo passwords, limit the run to one host,
 such as `--limit lab-rhel`, or use the Vault option, which gives each host its
 own. Hosts of another system are skipped or refused before Ansible uses sudo
 on them, so their passwords are never tried.
-The shared `playbooks/stig/audit.yml` still audits every supported system in
-its limit at once, with reports under `~/stig-reports/STAMP/`, and
-`playbooks/stig/apply.yml` applies to whichever single host you name.
+The shared `playbooks/stig/audit.yml` audits every supported system in its limit
+at once: each host with its own vendor's content, its system's exceptions file
+and its system's report folder, exactly as the per-system playbook would.
+`playbooks/stig/apply.yml` does the same for the one host you name. The STIG
+templates for [machines in Prod](inventory-environments.md#run-jobs-on-prod) run these two.
+
+**One audit for the whole lab.** Copy a **STIG audit** template in the UI, and in the copy set
+the playbook to `playbooks/stig/audit.yml` and the **Limit** to `lab`. It ends with a list
+like this one, and a schedule on it shows what changes from week to week:
+
+```text
+web01: Ubuntu 24.04, 9 rules fail, 3 of them CAT I; since 20261227T214448Z 0 opened, 0 closed
+app01: RHEL 9, 13 rules fail, 3 of them CAT I; since 20261227T212943Z 2 opened, 0 closed
+db01: Oracle Linux 9, 267 rules fail, 16 of them CAT I; 1 to do before STIG apply
+```
 
 The STIG templates refuse Dry Run because the scanner does not run in check
 mode.
 
-**Check:** after an audit, the task log shows for each host a JSON summary of
-pass, fail, not-applicable and not-checked counts, with the selected totals.
-Three lines follow it: the STIG release and content the scan measured, with
-any exceptions file; the failing rules by DISA category, with the STIG IDs of
-the failing CAT I rules and the path of the findings file; and where its
-reports are:
-on the target, and under the controller home of the service or of your
-account, depending on where you ran it. The findings file,
-`audit-findings.csv` beside `audit.xml`, lists every failing, unchecked or
-errored rule with its category, STIG ID and rule ID. Only the `semaphore` account and root
-can read the service's home; copy a Semaphore run's reports to your own account
-to open them, with the stamp folder the log names:
+**Check:** after an audit, the task log shows for each host how many rules fail, pass,
+do not apply and were not checked. Below come the STIG release and content the scan
+measured, with any exceptions file; the failing rules by the vendor's rating, with the CAT I rules
+that fail or were not decided and the path of the findings file; what the open
+rules need next; where the reports are: on the target, and under the
+controller home of the service or of your account, depending on where you ran
+it. Then comes one short block for each machine: how many rules fail there, and what has
+to be done before an apply. The last lines are the overview, one for each machine, also
+with what opened and closed since the scan before. The findings file, `audit-findings.csv` beside
+`audit.xml`, lists every failing, unchecked or errored rule, and `audit-summary.json` has
+everything the summary counts. Only the `semaphore` account and root
+can read the service's home. To read a run's HTML reports in your browser, pack them on
+the controller, with the stamp the log names, and fetch the file from your workstation.
+The large XML files stay on the controller as evidence:
 
 ```bash
-sudo cp -r /var/lib/semaphore/stig-reports/rhel/9/STAMP ~/
-sudo chown -R "$USER": ~/STAMP
+sudo sh -c 'cd /var/lib/semaphore/stig-reports && tar --exclude="*.xml" -czf - */*/STAMP' > ~/stig-STAMP.tar.gz
 ```
 
-If the summary shows
-`has_scanner_errors_or_unknowns: true`, a warning follows it. Treat that scan
-as incomplete and see
-[chapter 11](11-troubleshooting.md#benchmark-result-surprises) before
-comparing counts.
+```bash
+scp ADMIN@CONTROLLER_ADDRESS:stig-STAMP.tar.gz . && tar -xzf stig-STAMP.tar.gz
+```
+
+After a scan with errors or unknown outcomes a warning says that it is incomplete. See
+[chapter 11](11-troubleshooting.md#benchmark-result-surprises) before comparing its counts.
+
+**Old reports stay until you delete them.** One scan of a RHEL or AlmaLinux
+machine is about 28 MB, one of Ubuntu 11 MB, on the target and again on the
+controller. An apply keeps two scans and, on Enterprise Linux, a record of each of its
+two passes of the fixes: four times the size of one scan. Copy what you need as evidence
+first. The
+first command lists the runs on the controller that are older than your
+retention, here 180 days, the second those on a target. To delete them, end the
+command with `-exec rm -rf {} +` instead of `-print`:
+
+```bash
+sudo find /var/lib/semaphore/stig-reports -type d -name '20*Z' -mtime +180 -prune -print
+sudo find /var/log/stig-scans -type d -name '20*Z' -mtime +180 -prune -print
+```
 
 **Concept:** vendor remediation is not gentle. It commonly removes
 passwordless sudo, tightens SSH and changes kernel parameters, and a first
 pass often leaves failing rules that need a reboot or a manual decision. On
-AlmaLinux, Rocky Linux and RHEL 9 it sets the `FIPS:STIG` crypto policy. In the
-verification run an AlmaLinux target then offered only RSA and ECDSA host keys
+Enterprise Linux it sets a crypto policy: `FIPS:STIG` with version 0.1.82 of the
+content on RHEL and AlmaLinux, `FIPS` with version 0.1.83 and on Oracle Linux. In
+the verification run an AlmaLinux target then offered only RSA and ECDSA host keys
 and refused Ed25519 user keys, including an administrator's everyday Ed25519
-key; expect the same on RHEL 9 and Rocky Linux, which apply the same policy,
-although the run did not check their host-key offer. The guide's RSA host-key pin and RSA 4096
+key. Neither policy allows Ed25519, so expect the same on the others, although
+their host-key offer was not checked. The guide's RSA host-key pin and RSA 4096
 automation key keep working. The policy alone does not enable FIPS mode; see
-the interpretation section above before treating a host as FIPS. Run it
-only against a disposable target with console access and a recovery point.
+the interpretation section above before treating a host as FIPS. Run it first
+on a machine you can lose, and always with console access and a recovery point.
+
+### Passwords get a last day
+
+On Enterprise Linux the fixes give every password that is already set a maximum
+age, counted from the day it was set: 60 days with version 0.1.82 of the package
+`scap-security-guide`, 180 with version 0.1.83. The password of `svc_ansible` is
+one of them. After its last day SSH refuses the account's key as well, with
+`Password change required but no TTY available`, and every job fails for that
+machine. A job right after the end can still pass, over a connection that is
+open. On AlmaLinux 9.9 the fixes ended a password that was 75 days old, and the
+run could not even restart the machine any more.
+
+**STIG audit** and **STIG apply** therefore take the limit from their scan and read how
+old the passwords on the machine are, never a hash. When the one they log in with is
+within 7 days of the limit, the apply refuses, and both name the job that renews it.
+Other local accounts
+in the same position, such as your own, are only named: each has to type its
+current password at its next login and choose a new one. The last message of an
+apply says until which day the password of `svc_ansible` lasts.
+
+**Renew it before that day:** run **Baseline → Set the sudo password**, for a machine in
+Prod **Prod · Set the sudo password**, and
+[type the present password again](08-operations.md#set-or-renew-the-sudo-password). That
+needs no administrator on the machine, and no change in Semaphore. The Health report
+names the day 14 days ahead. [The runbooks](runbooks.md#every-job-on-a-hardened-machine-fails-the-password-has-expired)
+have the ways that are left once a password has ended. If you have an accepted
+exception for the rule, `accounts_password_set_max_life_existing`,
+[leave it out](#leave-out-rules-you-have-an-accepted-exception-for): the fixes
+then leave existing passwords alone, and this check does not stop the run.
+Ubuntu's STIG does not select the rule, neither in V1R1 nor in V1R6.
+
+### The audit log needs room
+
+On a hardened Enterprise Linux machine, never let the file system with
+`/var/log/audit` fill up. When 5 % are left, the audit service takes the machine to
+single-user mode within seconds. SSH and every job stop, the console says that the
+root account is locked, and a restart ends the same way. Only the recovery point
+helped in the test. The **Health report** warns from 90 % on, and **STIG apply**
+does not start above 85 %.
+
+### A machine that serves an application
+
+On Enterprise Linux the fixes start two services that cut an application off,
+while its own service keeps running:
+
+- **`firewalld`** lets in SSH and Cockpit and closes every other port.
+- **`fapolicyd`** stops every program and script that no package installed, such as
+  your own application in `/opt`, unless root runs it. One that started before
+  `fapolicyd` keeps running, and fails at its next restart.
+
+Where `/home` and `/tmp` are file systems of their own, as in Azure's RHEL image, the
+fixes also let no program start there any more, trusted or not. Move one below
+`/home` to `/opt` first, and give one that unpacks itself into `/tmp` another folder.
+
+On a test machine with nginx and two programs in `/opt`, no other machine reached
+any of the three after an apply, and both programs in `/opt` failed when they were
+restarted. Prepared as below, all three stayed reachable through the apply and
+restarts. **STIG audit** therefore names each port that other machines reach while no
+`firewalld` runs, and each running service with a file that no package installed.
+**STIG apply** refuses until both are prepared.
+
+**Where: the machine, as its administrator, before the first apply.** See what is
+affected:
+
+```bash
+sudo ss -Htlnp | grep -vE '127\.0\.0\.|\[::1\]'
+systemctl show '*.service' --property=ExecStart --value | grep -oE '(/opt|/srv|/usr/local|/home)/[^ ;]+' | sort -u
+```
+
+1. Start the firewall yourself, with the ports that must stay open, here 80 and
+   8080. Leave out a port that should close:
+
+   ```bash
+   sudo dnf install -y firewalld
+   sudo firewall-offline-cmd --add-port=80/tcp --add-port=8080/tcp
+   sudo systemctl enable --now firewalld
+   ```
+
+   Where `firewalld` runs already, the fixes leave its open ports as they are.
+
+2. Trust each folder with programs of your own, here `/opt/shop`:
+
+   ```bash
+   sudo dnf install -y fapolicyd
+   sudo fapolicyd-cli --file add /opt/shop/ --trust-file shop
+   ```
+
+3. Check the application from another machine. Then run **STIG apply**, and check
+   it again after a restart of its service.
+
+`fapolicyd` goes by the path of each file it noted. When a new version of the
+application brings new programs or scripts, note the folder again, or they fail
+with `Operation not permitted`:
+
+```bash
+sudo fapolicyd-cli --file add /opt/shop/ --trust-file shop
+sudo fapolicyd-cli --update
+```
+
+**On a machine that is hardened already** and lost its application, note its folder
+with those two commands, and open the port in the running firewall:
+
+```bash
+sudo firewall-cmd --permanent --add-port=80/tcp
+sudo firewall-cmd --reload
+```
+
+`sudo ausearch -m fanotify -ts recent` lists what `fapolicyd` stopped. The check
+before the fixes does not see UDP ports, containers' own programs, programs that a service
+names without their full path, or scripts that `cron` or a timer starts. Ubuntu's STIG asks for an active `ufw` as well, but its
+fixes do not start it: when you do, allow SSH and the application's ports first.
+
+### What each open rule needs next
+
+After the counts, the log groups the open rules by what each one needs, and the
+column `next_step` of the findings file says it for every rule. It comes from
+the scans alone: whether the content has a fix, what the scan before the fixes
+said, and what `oscap` recorded while it ran them. After an apply, go through
+the groups in this order:
+
+1. **The fix refused**, because `authselect` does not manage the PAM files.
+   [The next section](#machines-whose-pam-files-another-product-changed) shows
+   the way.
+2. **Its fix may not have run,** because the rule passed or did not apply when its turn
+   came. Run **STIG apply** once more.
+3. **The fix ran and the rule still fails.** Read what it said in
+   `remediate.html`, for the second pass in `remediate-again.html`, on Ubuntu in
+   `remediate.log`. They are beside `before.html` and `after.html` on the controller.
+4. **No automatic fix.** Change it by hand as the HTML report describes, or
+   [record an exception](#leave-out-rules-you-have-an-accepted-exception-for). On
+   Enterprise Linux the rule about authorized local accounts, `RHEL-09-411095`,
+   stays open on every machine of this guide: the content's list has neither
+   `svc_ansible` nor your own account. An exceptions file can set that list, the
+   value `var_accounts_authorized_local_users_regex`.
+5. **Not checked.** Assess it by hand.
+
+The last message of an apply says how many rules failed before and after it, and whether
+a second one would close more. What stays open in CAT I is the same on every machine of a
+system, so decide it once for all:
+
+- **FIPS mode,** except on Oracle Linux, whose fixes switch it on. On RHEL
+  `sudo fips-mode-setup --enable`, on Ubuntu Pro
+  `sudo pro enable fips-updates`, then a restart. On an Azure VM
+  [make the setting for Run Command first](platform-azure.md#optional-do-the-vendor-stig-lessons-on-azure-targets).
+- **The boot loader's password,** on Enterprise Linux its administrator name as well. The
+  content has no fix. Set them with the vendor's tools, or record one exception for all
+  machines whose console only administrators reach.
+- **Disk encryption,** on Enterprise Linux. Oracle's content counts it as failing, the
+  others leave it undecided. Record how the disks are encrypted, for example by the
+  cloud.
+
+In December 2026 one job with a restart took RHEL 9.9 from 258 failing rules to 11,
+Oracle Linux 9.8 from 267 to 25 and Ubuntu Pro 24.04 from 68 to 9, on machines with
+Entra ID login that were prepared as this page shows.
+
+## Machines whose PAM files another product changed
+
+Some products write their own lines into `/etc/pam.d/system-auth` and
+`password-auth`, the files that decide how a login is checked.
+[Entra ID login for Linux](https://learn.microsoft.com/en-us/entra/identity/devices/howto-vm-sign-in-azure-ad-linux)
+is one of them: on Enterprise Linux 9 Microsoft's package `aadsshlogin` adds
+`pam_aad.so` to both, and puts `aad` first for `passwd` and `group` in
+`/etc/nsswitch.conf`.
+
+The STIG changes the same files, and the vendor's fixes do it with `authselect`
+only. Where `authselect` does not manage the files as they are, those fixes
+refuse, so that the product's lines survive. The run ends green all the same,
+and the rules for account lockout and password quality stay open. On Rocky Linux
+9.9 with Entra ID login 32 rules still failed after an apply, against 18 on the
+same system without it. The 14 more had this one cause, and one of them, about
+logins without a password, is rated CAT I.
+
+**After the fixes, an administrator with Entra ID reaches `sudo` through the local
+administrator:** sign in as before, type `su - LOCAL_ADMIN` and that account's password,
+and use `sudo` there with the same password. In the test this worked on RHEL 9.9, Oracle
+Linux 9.8 and Ubuntu Pro 24.04, in FIPS mode as well. On Enterprise Linux only members of
+`wheel` may do that after the fixes; on Ubuntu it is whoever knows the password. So before
+the first apply give a local administrator a password, as
+[the audit's first point](#the-seeded-stig-templates) says.
+
+Their own `sudo` asks for a sign-in in the browser from then on. Microsoft's package gives
+administrators `sudo` without a password, in `/etc/sudoers.d/aad_admins`, and the STIG
+allows no such rule, so the fixes comment it out. They stay in the group `wheel`, on
+Ubuntu `admin`, whose rule remains. `sudo` then shows a code to enter at
+`https://login.microsoft.com/device`, at every command on Enterprise Linux. Where your
+directory blocks sign-in by code, nobody gets past that: security defaults do so in
+directories made since July 2026, and the test's own directory refused it.
+
+To keep the rule without
+a password, you need
+[an accepted exception](#leave-out-rules-you-have-an-accepted-exception-for) for
+`sudo_remove_nopasswd`, on Ubuntu for that one and `sudo_require_authentication`, because
+the fixes of both comment the rule out. It then keeps every such rule on that machine. The rest of this section is for Enterprise Linux only:
+on Ubuntu Pro 24.04 the fixes and Entra ID login did not get in each other's way.
+
+**How to recognize it.** **STIG audit** names such a machine in its last lines, as good
+to know. After an apply the log says
+`14 x the fix refused, because authselect does not manage this machine's PAM files`.
+To look yourself, run this **on the machine**:
+
+```bash
+sudo authselect check
+sudo rpm --verify pam
+```
+
+- The configuration is valid: nothing to do.
+- `System was not configured with authselect.` and the second command prints
+  nothing: nothing to do either. Cloud images of AlmaLinux and Rocky Linux 9.9
+  are like that, and the fixes then choose a profile themselves.
+- The same line, and the second command lists a file, or the configuration is no
+  longer valid: the fixes will refuse.
+
+**When no listed file is under `/etc/pam.d`,** there are no lines to keep. A changed
+`/etc/security/limits.conf` is enough to make the fixes refuse, because the
+package `pam` owns it too. Select the standard profile yourself, as the fixes do on
+an unchanged machine: `sudo authselect select sssd --force`. It replaces
+`/etc/nsswitch.conf` and five files in `/etc/pam.d` and saves the present ones
+first.
+
+**Otherwise** the way is a custom profile, `authselect`'s own means to keep local
+lines: a copy of the standard profile that has the product's lines as well.
+`authselect` then manages the files, and the fixes work.
+
+**Do it on one machine first,** with a recovery point. A mistake in these files
+can lock everybody out, so keep the console or a second root session open until
+you have logged in anew. **Where: the machine, as its administrator.** Look at the
+lines the product wrote, then make the profile. The line below is the one the
+test used for Entra ID login; for another product, use its own lines.
+
+```bash
+grep -n aad /etc/pam.d/system-auth /etc/pam.d/password-auth /etc/nsswitch.conf
+profile=/etc/authselect/custom/entra
+aad='[success=done ignore=ignore default=die] pam_aad.so'
+sudo authselect create-profile entra --base-on sssd &&
+  sudo sed -i -e "0,/^auth .*pam_env.so/s//&\nauth        $aad/" \
+    -e "0,/^account .*pam_unix.so/s//account     $aad\n&/" \
+    "$profile/system-auth" "$profile/password-auth" &&
+  sudo sed -i -E 's/^(passwd|group):( +)/\1:\2aad /' "$profile/nsswitch.conf"
+sudo grep -nE 'aad|pam_env|pam_unix' "$profile/system-auth" "$profile/password-auth" "$profile/nsswitch.conf"
+```
+
+A second run changes nothing, because the profile exists then. The last command has to
+show `pam_aad.so` in each of the first two files once under
+`auth`, after `pam_env.so`, and once under `account`, before `pam_unix.so`, and
+`aad` first in every `passwd` and `group` line of the third. Then select the
+profile. `--force` is needed because `authselect` did not write the current files;
+it saves them first. When `sudo authselect current` lists features, such as
+`with-mkhomedir`, add them to the first command, or they are switched off.
+
+```bash
+sudo authselect select custom/entra --force
+sudo authselect check
+```
+
+**Check:** the second command reports a valid configuration. In a new session,
+log in and use `sudo` as your administrator, and run **Ping** and **Baseline
+preview**. Then run **STIG apply**.
+
+**What the test showed.** On RHEL 9.9 in Azure, with Microsoft's extension, 30 rules
+were open after an apply without this profile, and 13 after a second one with it. A
+machine prepared first had 14 open after one run. Real Entra ID accounts signed in
+with `az ssh vm` each time, an administrator and an ordinary user, also in FIPS mode
+and on a machine where they had never been before. An account without a role stayed out.
+
+**Two rules open again when somebody signs in with Entra ID for the first time,** and the
+next audit names them. The start files in the new home folder can be read by others,
+`RHEL-09-232045`: `sudo sh -c 'chmod g-wx,o= /home/*/.bash*'` closes that for everybody. And
+the folder's group is not in `/etc/group`, `RHEL-09-232250`, which needs
+[an accepted exception](#leave-out-rules-you-have-an-accepted-exception-for).
+
+**After an update of the product's package** run `sudo authselect check` again.
+`aadsshlogin` points `/etc/pam.d/system-auth` and `password-auth` at files of its own
+each time it is installed. Logins go on, and the next fixes would refuse. This puts
+your profile back, with the features it had:
+
+```bash
+sudo authselect select $(sudo authselect current --raw) --force
+sudo authselect check
+```
+
+**Go back** to the files as they were with `sudo authselect backup-list` and
+`sudo authselect backup-restore NAME`. In the test the files were then as before,
+and `sudo authselect check` found no valid configuration.
+
+DISA's own Ansible role for RHEL 9 needs one more preparation on such a machine,
+or SSH does not start again:
+[move one block first](team-playbooks.md#machines-with-entra-id-login-move-one-block-first).
 
 ## Leave out rules you have an accepted exception for
 
@@ -442,11 +885,10 @@ file is the record of what was left out.
 
 The STIG playbooks call it the exceptions file and take it in two ways:
 
-- **By its place.** A per-system playbook uses `tailoring.xml` in its system's
-  content folder when that file exists: `content/rhel/9/tailoring.xml` for the
-  templates of **STIG · RHEL 9**, and likewise for the other systems. The file
-  is for the vendor's content, so the **DISA SCAP file** template does not use
-  it.
+- **By its place,** the content folder of the system: `content/rhel/9/tailoring.xml` for
+  every RHEL 9 host, or `content/rhel/9/tailoring-NAME.xml` for the one host with that
+  name in the inventory, which then uses only its own. This holds in every STIG job. The
+  file is for the vendor's content, so the **DISA SCAP file** template does not use it.
 - **By name.** `stig_tailoring_file`, a path in the lab folder or an absolute
   one, in a variable group or with `-e`. A named file is used by every STIG
   run, the DISA file scan included, and takes the place of the folder's file.
@@ -460,7 +902,9 @@ With an exceptions file:
   rules it leaves out and how many values it sets, and the release line ends
   with
   `with exceptions file tailoring.xml, which leaves out 2 rule(s) or group(s)`
-  instead of `no exceptions file`.
+  instead of `no exceptions file`. When the file also gives a value another
+  number than the profile, or adds a rule, that line names it, for example
+  `var_accounts_passwords_pam_faillock_deny is 100 instead of 3`.
 
 The file is refused before anything is scanned or changed when it is not an
 XCCDF tailoring file with exactly one profile, or when that profile extends
@@ -468,7 +912,8 @@ another profile than the one the run scans with. An exceptions file therefore
 cannot replace the STIG with another baseline. On Ubuntu, `usg` takes the
 profile from the file instead of a name, so the file must extend the STIG
 profile, and it is refused when `stig_usg_profile` names anything but that
-profile: `disa_stig`, the default, `stig` or `stig-v1r1`. A file can also
+profile, such as `disa_stig` or `stig-v1r6`. The file also decides the STIG
+release there: one made from `stig-v1r1` keeps the scan on V1R1. A file can also
 change a rule without leaving it out, with a `refine-rule` that gives it
 another role, severity or weight; the run names those rules as refined. A
 file in the folder is as
@@ -476,14 +921,22 @@ strong as an option in a template: keep the lab folder writable only by the
 people who may accept an exception, and commit the file so that its history
 shows who changed it.
 
+**An ID that matches no rule leaves nothing out.** A small typing error, such as
+`usb_storage` for `usb-storage`, would let the fixes change the rule you meant to
+keep. After the scan the log names such an ID. An audit goes on; **STIG apply**
+refuses before the first fix. A new version of the vendor's content can also rename
+or drop a rule; correct or remove its ID then. DISA's rule IDs carry a revision, so
+a file for DISA's benchmark needs a check after each new release.
+
 **Where: one target of the system, as its administrator.** Make the file with
 the vendor's own tool on a machine that has the content. The rule IDs to leave
 out are in the `rule_id` column of `audit-findings.csv`.
 
-On RHEL, AlmaLinux and Rocky Linux, `autotailor` from `openscap-utils` writes
-the file from the data stream, the profile it extends, and the rules to
-unselect. Use the data stream of the system: `ssg-rhel9-ds.xml`,
-`ssg-almalinux9-ds.xml` or `ssg-rl9-ds.xml`.
+On RHEL, AlmaLinux, Rocky Linux and Oracle Linux, `autotailor` from
+`openscap-utils` writes the file from the data stream, the profile it extends,
+and the rules to unselect. Use the data stream of the system:
+`ssg-rhel9-ds.xml`, `ssg-almalinux9-ds.xml`, `ssg-rl9-ds.xml` or
+`ssg-ol9-ds.xml`.
 
 ```bash
 sudo dnf install -y openscap-utils
@@ -495,13 +948,14 @@ autotailor --output tailoring.xml \
 ```
 
 On Ubuntu 24.04, `usg` writes a file that lists every rule of the profile, each
-under a comment with its STIG ID, and the values the profile sets. `usg` runs
+under a comment with its STIG ID, and the values the profile sets. Name the
+STIG profile that `sudo usg list` shows, which is the latest one. `usg` runs
 as root and the file is root's, so hand it to your account; then change
 `selected="true"` to `selected="false"` on each rule to leave out, here the
 session-lock package:
 
 ```bash
-sudo usg generate-tailoring disa_stig tailoring.xml
+sudo usg generate-tailoring stig-v1r6 tailoring.xml
 sudo chown "$USER": tailoring.xml
 sed -i '/content_rule_vlock_installed"/s/selected="true"/selected="false"/' tailoring.xml
 grep 'selected="false"' tailoring.xml
@@ -520,6 +974,9 @@ cd /opt/ansible-lab
 install -m 0640 ~/tailoring.xml content/rhel/9/tailoring.xml
 python3 scripts/summarize_xccdf.py --tailoring content/rhel/9/tailoring.xml
 ```
+
+For one machine only, name it `content/rhel/9/tailoring-NAME.xml`, and put the exceptions
+that hold for every machine into it as well.
 
 **Check:** the output names `profile_id`, the profile it `extends`, and under
 `left_out` exactly the rules you chose. `values_set` counts the values the
@@ -547,8 +1004,8 @@ either family, installing `openscap-scanner` where it is missing, and the
 results, summary and HTML report work as for the vendor scan.
 
 **Where: the controller, as the lab folder's editor.** DISA publishes each
-SCAP benchmark as a ZIP file that downloads without an account. Check the
-[DISA SCAP content page](https://public.cyber.mil/stigs/scap/) for the current
+SCAP benchmark as a ZIP file that downloads without an account. Check
+[DISA's download list](https://www.cyber.mil/stigs/downloads) for the current
 release; the example uses the RHEL 9 benchmark V2R10, which DISA posted on
 5 October 2026:
 
@@ -564,8 +1021,9 @@ grep -o 'Profile id="[^"]*"' U_RHEL_9_V2R10_STIG_SCAP_1-3_Benchmark.xml
 Record the checksum with your results. The seeded installers create
 `content/` in the lab folder with one folder per system and version, and the
 example works in `content/rhel/9/`, where the seeded RHEL 9 variable group
-expects the file; for Ubuntu 24.04 use `content/ubuntu/24.04/` and the Ubuntu
-benchmark from [the catalog](appendices/security-baselines.md). The file must
+expects the file; for Oracle Linux 9 use `content/oracle/9/` and for Ubuntu 24.04
+`content/ubuntu/24.04/`, each with its benchmark from
+[the catalog](appendices/security-baselines.md). The file must
 stay readable by the `semaphore` group, which `chmod 0640` keeps. DISA benchmarks list the profiles
 `xccdf_mil.disa.stig_profile_MAC-1_Classified` through `MAC-3_Sensitive`,
 plus `CAT_I_Only` and `Disable_Slow_Rules`. Choose the one your system owner
@@ -593,11 +1051,11 @@ had, the path of the V2R9 file; that still works, and you can change it to the
 folder.
 
 Run **RHEL 9 · STIG audit, DISA SCAP file** from the **STIG · RHEL 9** tab. It
-scans the RHEL 9 hosts in `enterprise_linux` and skips AlmaLinux and Rocky
-Linux hosts, which the benchmark does not cover. For a profile your system
+scans the RHEL 9 hosts in `enterprise_linux` and skips the hosts of other
+systems, which the benchmark does not cover. For a profile your system
 owner names, edit that value in the variable group;
-**DISA SCAP file · Ubuntu 24.04** works the same way for
-`content/ubuntu/24.04/`. From the CLI, run from the lab folder with your own
+**DISA SCAP file · Oracle Linux 9** and **DISA SCAP file · Ubuntu 24.04** work the
+same way for their folders. From the CLI, run from the lab folder with your own
 key and the targets' sudo password, as [chapter 5](05-cli-lessons.md) does,
 and pass the same two variables:
 
@@ -621,7 +1079,8 @@ uses the vendor's packaged content.
 A benchmark checks that it runs on its own platform. In the test, DISA's RHEL 9
 benchmark reported all 392 of its rules as not applicable on AlmaLinux 9.8,
 which is why the DISA template of each system scans only that system's hosts;
-scan AlmaLinux and Rocky Linux with their own packaged content. DISA content
+scan AlmaLinux and Rocky Linux with their own packaged content. A scan like that
+one now ends with the warning that it is no result. DISA content
 and the vendor's `stig` profile also check different releases in different
 ways, so their counts differ on the same machine. On targets the vendor STIG
 had already hardened, the tests of September and November 2026 saw:
@@ -639,12 +1098,21 @@ file. The V2R9 and V1R5 runs reported zero scanner errors. In the V2R10 run one
 rule, `RHEL-09-653030`, ended `unknown` before and after the fixes, so the log
 carried the warning that the scan is incomplete; read such a rule in the HTML
 report. Before any fix, the same two machines failed 220 of V2R10's 393 rules
-and 120 of V1R6's 168. The Ubuntu benchmark took almost nine minutes for each
-scan on a VM with two processor cores, and the RHEL one 20 seconds. The same
-variables select other
-content, such as a newer SCAP Security Guide release's data stream or a CIS
-profile's; [the security baseline catalog](appendices/security-baselines.md)
-lists the profile IDs by platform.
+and 120 of V1R6's 168, and in December an Oracle Linux 9.8 machine failed 230 of
+V1R5's 398.
+
+**The Ubuntu benchmark is slow and needs memory.** It took almost nine minutes for
+each scan on a VM with two processor cores; the RHEL one took 20 seconds. On a VM
+with 1 GiB of memory the kernel ended it after 14 minutes, and the job says so.
+Seven rules about library files and system commands are the cause,
+`UBTU-24-300007` to `UBTU-24-300013`. DISA's own profile
+`xccdf_mil.disa.stig_profile_Disable_Slow_Rules` leaves them out and took 17
+seconds on the same VM. Check those seven by hand then.
+
+The same variables select other content, such as a newer SCAP Security Guide
+release's data stream or a CIS profile's;
+[the security baseline catalog](appendices/security-baselines.md) lists the
+profile IDs by platform.
 
 ## Harden the controller itself
 
@@ -658,8 +1126,11 @@ and the four rules below are for Enterprise Linux;
 
 Both orders work:
 
-- **Install first, harden later.** Run **RHEL 9 · STIG apply** with the
-  controller's own inventory name in **Limit**. The fixes are applied and the
+- **Install first, harden later.**
+  [Add the controller as a target](08-operations.md#patch-the-controller-as-a-target),
+  run **RHEL 9 · STIG audit** with its inventory name in **Limit** and do
+  [what its last lines say](#the-seeded-stig-templates), as before the first apply on any machine.
+  Then run **RHEL 9 · STIG apply** with the same **Limit**. The fixes are applied and the
   reboot is left to you, as [the templates](#the-seeded-stig-templates)
   describe; restart it from its own terminal. Semaphore and its jobs keep
   running afterwards. Your own work as the administrator needs the two steps
@@ -680,11 +1151,12 @@ What the STIG sets, and what it means for this guide:
 | The STIG sets | What you notice on the controller | What to do |
 | --- | --- | --- |
 | `fapolicyd`, which lets every account but root open and run only scripts and programs that a package installed | As the administrator, `git status` in the guide's folder or the lab folder lists scripts as modified, `git checkout` and `git pull` refuse, `update-controller.sh` reports a problem and changes nothing, and `python3 scripts/summarize_xccdf.py` and `/opt/ansible-venv/bin/ansible` end with `Operation not permitted`. Jobs in Semaphore keep running. | Add the four rules. |
-| `umask 077` for every login | A playbook you create in the lab folder is `-rw-------`, and its template fails with `Permission denied`. The guide's own tools set the modes of what they write. | Make the file readable by its group, or give the lab folder a default ACL once. |
-| A sudo password at every command, and no `NOPASSWD` rule | The guide's tools ask more often. | Nothing. |
-| The `FIPS:STIG` crypto policy | Ed25519 keys are refused; the guide's RSA keys work, as [above](#the-seeded-stig-templates). | Nothing. |
-| Nothing for FIPS mode itself: the fixes leave `sudo fips-mode-setup --enable` and the restart to you | With it on, Semaphore, PostgreSQL, the HTTPS proxy, jobs and the update tools kept working. `ssh-keygen` no longer reads an Ed25519 key, so the one-command onboarding leaves that host key out of its list and says so. | Nothing. |
-| A shell that closes after ten idle minutes, and a login banner | An idle terminal ends. | Nothing. |
+| `umask 077` for every login | A playbook you create in the lab folder is `-rw-------`, and its template fails with `Permission denied`. The readiness check names such a file and the commands that open it. The guide's own tools set the modes of what they write. | Make the file readable by its group, or give the lab folder a default ACL once. |
+| A sudo password at every command, and no `NOPASSWD` rule | The guide's tools ask more often. An administrator without a password or outside the group `wheel`, as on a controller made from a cloud image, cannot use `sudo` at all any more. | Before the apply, give your account both, as [above](#the-seeded-stig-templates). |
+| The crypto policy `FIPS:STIG` or `FIPS` | Ed25519 keys are refused, your own too; the guide's RSA keys work, as [above](#the-seeded-stig-templates). | Before the apply, make sure that you can log in with an RSA key or a password. |
+| Nothing for FIPS mode itself: the fixes leave `sudo fips-mode-setup --enable` and the restart to you | With it on, Semaphore, PostgreSQL, the HTTPS proxy, jobs and the update tools kept working. `ssh-keygen` no longer reads an Ed25519 key, so the one-command onboarding leaves that host key out of its list and says so. | On an Azure VM, [one setting of the VM first](platform-azure.md#optional-do-the-vendor-stig-lessons-on-azure-targets), or Run Command stops working. Elsewhere nothing. |
+| A shell that closes after ten idle minutes, and a login banner | An idle terminal ends. On RHEL so does one in which a command is still running, ten minutes after your last key press, and the command ends with it. | Start long runs, such as a STIG apply, from Semaphore: its jobs are not affected. |
+| [A last day](#passwords-get-a-last-day) for every password already set | After it, your own account has to choose a new password at its next login. The `semaphore` account has none. | Know your current one. |
 
 **Where: the controller, as its administrator.** The four `fapolicyd` rules
 name Semaphore's binary, the Ansible runtime, the lab folder and the guide's
@@ -770,8 +1242,9 @@ the installer added, and the proxy answered TLS 1.2 and 1.3 only.
 An Ubuntu 24.04 controller was hardened with **Ubuntu 24.04 · STIG apply**,
 its own name in **Limit**, restarted, and walked in the browser the same way.
 Ubuntu's profile has no `fapolicyd`, so none of the four rules applies there,
-and a file you create in the lab folder stays readable for Semaphore. Three
-other things matter:
+and a file you create in the lab folder stays readable for Semaphore. Run the audit
+and [do what it says](#the-seeded-stig-templates) first here as well. Three other
+things matter:
 
 - **`needrestart`.** After a package change that updates a library, Ubuntu
   restarts the services that use it, and Semaphore, which runs the job, is one
@@ -783,11 +1256,10 @@ other things matter:
   SSH client's ciphers and MACs leaves `00-cipher-list.conf` and
   `00-mac-list.conf` in `/etc/ssh/ssh_config.d` for root only. `ssh` then ends
   with `Can't open user config file ...: Permission denied` for every other
-  account, and on a controller every job fails as unreachable. On its own
-  controller the apply playbook gives those files mode `0644` back in the same
-  command. On a machine you hardened with `sudo usg fix disa_stig` yourself,
-  and on a target whose accounts use `ssh`, do it by hand; the audit counted
-  no finding for it:
+  account, and on a controller every job fails as unreachable. **STIG apply** gives
+  those files mode `0644` back in the same command, on every machine. On one you
+  hardened with `sudo usg fix disa_stig` yourself, do it by hand; the audit counted no
+  finding for it:
 
   ```bash
   sudo chmod 0644 /etc/ssh/ssh_config.d/*.conf

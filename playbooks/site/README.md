@@ -1,7 +1,7 @@
 # Your own playbooks
 
 Put playbooks of your own in this folder, for example `playbooks/site/my-playbook.yml`,
-and name that path as the **Playbook Filename** of a template in Semaphore.
+and name that path as the **Path to playbook file** of a template in Semaphore.
 
 The guide's update tool never changes a file it did not put here, so what you
 keep in this folder stays yours across releases. A playbook here is one folder

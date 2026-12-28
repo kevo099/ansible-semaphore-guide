@@ -28,7 +28,8 @@ cloud-init has had its first boot: follow Stage 1 there.
 - **RHEL:** a new RHEL VM is not registered and cannot install packages at
   its first boot. Create it, register it, and install with Stage 1. Azure's
   pay-as-you-go RHEL image is the exception: it has working repositories and
-  installs at first boot.
+  installs at first boot. When its update server answers late, as it did on one of
+  three VMs, the file asks again for some minutes.
 - The controller's size from [Stage 0](stage-0-plan.md#the-machines): 2 vCPUs,
   4 GiB of memory and a 32 GiB disk.
 - Outbound HTTPS from the VM to its package mirrors, PyPI and GitHub.
@@ -40,7 +41,7 @@ cloud-init has had its first boot: follow Stage 1 there.
 copy the file and change the four lines under `content:`, nothing else:
 
 ```text
-release=v1.16.0
+release=v1.17.0
 admin=REPLACE_WITH_ADMIN_LOGIN
 expose=tunnel
 address=
@@ -92,6 +93,11 @@ qm set VMID --cicustom "vendor=local:snippets/controller-first-boot.yaml"
 qm start VMID
 ```
 
+Attach to the console right after the start, with `qm terminal VMID`. It prints
+the VM's address first, then `first-boot: RESULT: OK`, then the SSH host-key
+fingerprints to compare at your first login. Ctrl-O leaves it. It shows only
+what is printed while you are attached.
+
 `ADMIN` is the login you put in the file. On AlmaLinux and Rocky Linux, add
 `qm set VMID --rng0 source=/dev/urandom` before the start. Use `vendor=`, not
 `user=`: Proxmox writes the user data itself, with your administrator and its
@@ -140,7 +146,8 @@ first-boot: next, open the SSH tunnel of docs/stage-1-controller.md, "Open Semap
 first-boot: the initial password: sudo cat /etc/semaphore/initial-admin-password
 ```
 
-The installation takes several minutes; allow ten. Continue with
+In December 2026 two new VMs were ready 89 and 115 seconds after their start;
+allow ten minutes. Continue with
 [open Semaphore](stage-1-controller.md#do-open-semaphore) in Stage 1: the
 tunnel, the initial password and the change of that password are the same.
 With `expose=https`, the log also holds the installer's `Semaphore UI:` line
@@ -153,8 +160,9 @@ sudo grep -E 'Semaphore UI|fingerprint' /var/log/ansible-guide-first-boot.log
 ## What the first boot does
 
 1. cloud-init writes the four values to
-   `/etc/ansible-semaphore-guide/first-boot.conf` and installs Git.
-2. The file's one command fetches the guide at that release into
+   `/etc/ansible-semaphore-guide/first-boot.conf`.
+2. The file's one command installs Git, for up to five minutes when the package
+   server does not answer yet, fetches the guide at that release into
    `~/ansible-semaphore-guide`, as your administrator, and hands over to
    [`controller/first-boot.sh`](../controller/first-boot.sh).
 3. That script runs the installer for your system with `--apply --editor
@@ -181,23 +189,23 @@ with `first-boot: RESULT: STOPPED:`.
 | `this VM has no account ...` | The VM was created with another administrator than the file names | The same |
 | `release= in ...`, `expose= in ...` or `address= in ...` | That value is not one the scripts take: a release tag, `tunnel` or `https`, and an IP address or DNS name without a port, given only with `https` | Correct the value in `/etc/ansible-semaphore-guide/first-boot.conf`, then run the script again as shown below the table; for `release=`, install by hand with Stage 1 |
 | `this system (ID=...) is none of Ubuntu, RHEL, AlmaLinux and Rocky Linux` | Another system's image | Use an image of a supported system |
-| `Git is not installed, so cloud-init could not install packages` | No working package repositories, as on RHEL before registration, or no outbound network | Fix that, then install by hand with Stage 1 |
+| `Git could not be installed` | No working package repositories, as on RHEL before registration, or no outbound network in the first minutes | Fix that, then install by hand with Stage 1; the guide's folder is not there yet |
 | `could not fetch release ... from ...` | No outbound HTTPS to GitHub, or a release tag that does not exist; the log has Git's own message | Fix that, then install by hand with Stage 1 |
 | `release ... has no controller/first-boot.sh` | The file names a release before `v1.13.0` | Use `v1.13.0` or later |
-| `the installer ended with an error, shown above` | The installer's own stop, which the log shows | [Stage 1, when it fails](stage-1-controller.md#when-it-fails). The installer does not run twice on one VM, so after a failure half way a new VM is the short way |
+| `the installer ended with an error, shown above` | The installer's own stop, which the log shows | [Stage 1, when it fails](stage-1-controller.md#when-it-fails). After a failure half way, create the VM again, or [start over](stage-1-controller.md#start-over-after-a-stop) on this one and run the script again |
 | `the controller is installed, but publishing the UI over HTTPS failed` | The installer's last step, `--expose https`, failed; the controller itself is complete, on loopback | Fix the cause the log shows, then run the script again; it publishes without installing again |
 | `the controller is installed, but its readiness check fails` | A check of [controller readiness](stage-1-controller.md#check-controller-readiness) fails | `sudo python3.12 controller/check-controller.py` names the check |
 
 No line at all in the log, or no log: the VM never received the file. Check
 the snippet's path and storage, the `cidata` label of the seed, that the VM
 was made from a cloud image, and that no user data of your own has a
-`write_files:`, `packages:` or `runcmd:`, which would replace the file's.
+`write_files:` or `runcmd:`, which would replace the file's.
 
 After a stop that you fixed on the VM, the script runs again by hand, from the
-guide's folder: `sudo bash controller/first-boot.sh`. It never runs the
-installer a second time: on a controller that is already installed it
-finishes an HTTPS publication that failed, runs the readiness check and
-reports.
+guide's folder: `sudo bash controller/first-boot.sh`. On a controller that is
+already installed it does not run the installer again: it finishes an HTTPS
+publication that failed, runs the readiness check and reports. While the first
+boot still installs, it only says so.
 
 ## Concept
 

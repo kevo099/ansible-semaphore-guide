@@ -18,7 +18,8 @@
 #   sudo ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
 # The script compares each scanned key against that fingerprint. It checks with Ansible
 # that the lab group selects the target, stages both files, then publishes the verified
-# key before the inventory. A mismatch or a disconnected group leaves both files unchanged.
+# key before the inventory. A mismatch or a disconnected group leaves both files unchanged,
+# and so does a host key that another name in Lab or Prod already has.
 # Running it again for a host it added, with the same values, changes nothing. A rebuilt
 # VM keeps its inventory line but has a new host key: the script prints the commands
 # that remove the old key, and once that is done it trusts the verified new key without
@@ -133,6 +134,21 @@ fi
 [[ "$fingerprint" =~ ^SHA256:[A-Za-z0-9+/]+$ ]] || { echo 'Fingerprint must be the SHA256:... form printed by ssh-keygen -l.'; exit 1; }
 # Shown only once checked, so nothing unchecked from the VM reaches the terminal.
 [[ $from_info == no ]] || echo "Using name=$name address=$address group=$group fingerprint=$fingerprint"
+# A name the VM printed can be left out of the paste and given as an option instead.
+refuse_name() {
+  echo "$1"
+  if [[ $name_pasted == yes ]]; then
+    echo "Paste the lines again without the name= line and add --name NAME, or set INVENTORY_NAME in inventory-info.sh."
+  fi
+  exit 1
+}
+# Match move-target.py even before the optional Prod groups exist.
+if [[ ${name,,} =~ ^(localhost|127[.]0[.]0[.]1)[.]*$ ]]; then
+  refuse_name "$name is the name Ansible gives the controller; choose another name."
+fi
+if [[ ${name,,} =~ ^(all|ungrouped|lab|ubuntu|enterprise_linux|prod|prod_ubuntu|prod_enterprise_linux)[.]*$ ]]; then
+  refuse_name "$name is also the name of an inventory group; choose another name."
+fi
 inventory="$lab_dir/inventories/lab.ini"
 # One run at a time per lab folder: two runs for one VM could otherwise both pass the
 # checks below before either writes, and add its line and its key twice.
@@ -177,7 +193,8 @@ if [[ -e $prod || -L $prod || -e $pending || -L $pending || -d $lab_dir/inventor
   here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   python=python3.12
   command -v "$python" >/dev/null || python=python3
-  "${writer[@]}" "$python" -I "$here/move-target.py" guard --lab-dir "$lab_dir" --name "$name" --address "$address"
+  # This script opens the helper: the lab folder's owner cannot read another administrator's home.
+  "${writer[@]}" "$python" -I - guard --lab-dir "$lab_dir" --name "$name" --address "$address" < "$here/move-target.py"
 fi
 
 candidate='' new_key='' scan='' matched='' linked=no
@@ -303,20 +320,8 @@ check_ping() {
   python3.12 -I "$here/check-inventory.py" --lab-dir "$lab_dir" --expect "$1=$address" ||
     { echo "Inventory and trust are saved. Correct the Ping selection before running jobs."; exit 3; }
 }
-# A name the VM printed can be left out of the paste and given as an option instead.
-refuse_name() {
-  echo "$1"
-  if [[ $name_pasted == yes ]]; then
-    echo "Paste the lines again without the name= line and add --name NAME, or set INVENTORY_NAME in inventory-info.sh."
-  fi
-  exit 1
-}
-# Ansible runs delegate_to: localhost tasks on a host of that name instead of the controller.
-if [[ "$name" == localhost || "$name" == 127.0.0.1 ]]; then
-  refuse_name "$name is the name Ansible gives the controller; choose another name."
-fi
-# A host named like a group, such as lab, would make --limit lab select that host alone.
-if [[ "$name" == all || "$name" == ungrouped ]] || awk -v n="$name" '
+# Check additional groups the operator created in this inventory.
+if awk -v n="$name" '
     match($0, /^[[:space:]]*\[[^]]+\]/) {
       header = substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*\[/, "", header); sub(/\]$/, "", header)
       sub(/:.*/, "", header); if (header == n) found = 1
@@ -345,7 +350,13 @@ section_of() {
 }
 if [[ -n "$existing" ]]; then
   if [[ "$existing" != "$name ansible_host=$address" ]]; then
-    echo "Inventory already contains $name with other settings; edit it by hand instead."
+    # Clones, and machines of one name in two networks, are both real: offer the way to keep both first.
+    if [[ $existing == "$name ansible_host="* ]]; then
+      echo "$name is already the inventory name of ${existing#*ansible_host=}. If this is another machine with the same host name, give it a name of its own with --name. Nothing was changed on this controller."
+      [[ $name_pasted == no || $batch == yes ]] || echo "For that, paste the lines again without the name= line and add --name NAME."
+    else
+      echo "Inventory already contains $name with other settings; edit it by hand instead."
+    fi
     echo "If that line is an earlier machine's, retire it first: sudo bash controller/remove-target.sh --name $name"
     exit 1
   fi
@@ -387,8 +398,7 @@ if [[ -n "$owner" ]]; then
     echo "The machine calls itself $name. To list it under that name instead, retire $owner first: sudo bash controller/remove-target.sh --name $owner"
     exit 0
   fi
-  echo "Inventory already lists $address as $owner; edit it by hand instead."
-  echo "If $owner is an earlier machine at that address, retire it first: sudo bash controller/remove-target.sh --name $owner"
+  echo "Inventory already lists $address as $owner. If $owner is an earlier machine at that address, retire it first: sudo bash controller/remove-target.sh --name $owner"
   exit 1
 fi
 if [[ -n "$trusted" && $trusted_matches == no ]]; then
@@ -415,10 +425,33 @@ if [[ ! -s "$matched" ]]; then
   exit 1
 fi
 
+# A machine keeps its host keys under every address and name. So a key that is here already is
+# the same machine, which could be in Prod, or a clone, which SSH cannot tell from the first.
+# Every key it offers counts: the fingerprint given can be of another type than the trusted key.
+offered=$fingerprint$'\n'$(ssh-keygen -lf "$scan" 2>/dev/null | awk '{print $2}' || true)
+inventories=("$inventory")
+[[ ! -f $prod ]] || inventories+=("$prod")
+while read -r environment other other_address; do
+  [[ $other != "$name" ]] || continue
+  known=$({ ssh-keygen -F "$other_address" -f "$known_hosts" | grep -v '^#' | ssh-keygen -lf - | awk '{print $2}'; } 2>/dev/null || true)
+  if [[ -z $known ]] || ! grep -qxF -- "$known" <<< "$offered"; then continue; fi
+  ssh_unit=sshd
+  [[ $group != ubuntu ]] || ssh_unit=ssh
+  echo "$address answers with the SSH host key of $other ($other_address), which is in $environment. Nothing was changed on this controller."
+  echo "The same machine needs no second entry. If its address changed, retire the old one first: sudo bash controller/remove-target.sh --name $other"
+  echo "A clone needs host keys of its own. Run the first line at its console and the second here, then onboard it again, because its fingerprint is new:"
+  echo "  sudo rm /etc/ssh/ssh_host_*; sudo ssh-keygen -A; sudo systemctl restart $ssh_unit"
+  echo "  ssh-keygen -R $address"
+  exit 1
+done < <(awk -v prod="$prod" '
+           {sub(/\r$/, "")}
+           $1 !~ /^[#;]/ {for (i = 2; i <= NF; i++) if ($i ~ /^ansible_host=/) print (FILENAME == prod ? "Prod" : "Lab"), $1, substr($i, 14)}
+         ' "${inventories[@]}")
+
 # Check even a rebuilt target before trusting a replacement key.
 check_inventory "$name" "$key_only"
 if [[ $key_only == no && -f $prod ]]; then
-  "${writer[@]}" "$python" -I "$here/move-target.py" guard --lab-dir "$lab_dir" --candidate "$candidate"
+  "${writer[@]}" "$python" -I - guard --lab-dir "$lab_dir" --candidate "$candidate" < "$here/move-target.py"
 fi
 # Publish trust first. A failed inventory replacement triggers finish above.
 if [[ $trusted_matches != yes ]]; then
@@ -455,3 +488,7 @@ fi
 echo "Next: run the Ping template, which covers every host in the lab group. If $name fails with Permission denied (publickey),"
 echo "svc_ansible on $name lacks the key 'sudo cat /etc/semaphore/svc_ansible.pub' shows; if sudo asks for a"
 echo "password, give Semaphore the targets' sudo password: sudo python3.12 controller/lab-sudo.py"
+# The one command says this itself, once for all of its machines.
+if [[ $batch == no && $key_only == no && -f "$lab_dir/inventories/prod.ini" ]]; then
+  echo "$name is in Lab now, so scheduled Lab jobs reach it. Move it to Prod when it is in use: python3.12 -I controller/move-target.py"
+fi

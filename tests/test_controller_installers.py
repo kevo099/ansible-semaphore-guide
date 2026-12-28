@@ -56,7 +56,7 @@ class InstallerPlanTests(unittest.TestCase):
                     result = self.run_installer(installer, *arguments)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertRegex(result.stdout, r"(?m)^Plan:")
-                    self.assertIn("24 scoped task templates", result.stdout)
+                    self.assertIn("task templates", result.stdout)
                     self.assertIn("local folder", result.stdout)
                     self.assertFalse((self.work / "unused-lab").exists())
 
@@ -82,6 +82,16 @@ class InstallerPlanTests(unittest.TestCase):
                 result = self.run_installer(installer, "--address", "controller.example.test")
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn("Pass --address together with --expose.", result.stdout)
+
+    def test_what_the_installer_runs_gets_a_locale_every_machine_has(self):
+        # id is the first command of --apply; the workstation's locale came with the login.
+        (self.commands / "id").write_text('#!/bin/bash\nprintf "%s" "$LC_ALL" > "$COMMAND_LOG.locale"\nprintf "1000\\n"\n')
+        (self.commands / "id").chmod(0o755)
+        self.environment.update(LANG="xx_XX.UTF-8", LC_ALL="xx_XX.UTF-8")
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer):
+                self.run_installer(installer, "--apply", "--editor", "labeditor")
+                self.assertEqual(Path(f"{self.log}.locale").read_text(), "C.UTF-8")
 
     def test_apply_refuses_non_root_before_os_checks_or_mutations(self):
         executable = self.commands / "id"
@@ -490,6 +500,260 @@ echo CONTINUES
                       check)
 
 
+class PinnedVersionTests(unittest.TestCase):
+    """The versions that the installers and update-runtime.sh use, and the places that repeat them."""
+
+    RELEASE, DIGEST = (re.search(rf"(?m)^semaphore_{name}=(.*)$", COMMON.read_text())[1] for name in ("version", "digest"))
+    PINS, TEST_PINS = (dict(line.split("==") for line in (ROOT / name).read_text().splitlines() if "==" in line)
+                       for name in ("requirements-controller.txt", "requirements-dev.txt"))
+
+    def test_the_installers_and_the_pages_name_the_pinned_versions(self):
+        for installer in INSTALLERS:
+            self.assertIn(f"\nCreates a native Semaphore {self.RELEASE} / PostgreSQL 16 / Ansible {self.PINS['ansible-core']} controller\n",
+                          (COMMON.parent / installer).read_text(), installer)
+        stage_1 = (ROOT / "docs" / "stage-1-controller.md").read_text()
+        self.assertIn(f"| Semaphore Community {self.RELEASE}, checksum-verified,", stage_1)
+        self.assertIn(f"`/opt/ansible-venv` with ansible-core {self.PINS['ansible-core']} and", stage_1)
+        # The two pages whose reader downloads the program by hand.
+        for page in ("manual-controller-ubuntu.md", "18-runners.md"):
+            text = (ROOT / "docs" / page).read_text()
+            with self.subTest(page=page):
+                self.assertEqual(set(re.findall(r"releases/(?:download|tag)/v([\d.]+\d)|semaphore_community_([\d.]+)_linux", text)),
+                                 {(self.RELEASE, ""), ("", self.RELEASE)})
+                self.assertEqual(set(re.findall(r"\b[0-9a-f]{64}\b", text)), {self.DIGEST})
+                self.assertIn(f"reports core {self.PINS['ansible-core']}", text)
+
+    @unittest.skipUnless(shutil.which("ansible"), "ansible-core is not installed")
+    def test_the_pinned_ansible_starts_without_a_warning(self):
+        # Every command and every Semaphore job would show it.
+        self.assertEqual({name: self.PINS[name] for name in self.TEST_PINS if name in self.PINS},
+                         {name: version for name, version in self.TEST_PINS.items() if name in self.PINS})
+        self.assertIn("cryptography", self.TEST_PINS)
+        result = subprocess.run(["ansible", "--version"], env={**os.environ, "LC_ALL": "C.UTF-8"}, cwd="/",
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn(f"[core {self.PINS['ansible-core']}]", result.stdout)
+
+
+def relocated(text, root):
+    """A page's or a script's text with its absolute paths moved below root."""
+    return re.sub(r"(?<![\w./])/(?=(?:etc|opt|srv|usr|var)/)", f"{root}/", text)
+
+
+class CaptureTests(unittest.TestCase):
+    """Chapter 10's capture, run on a tree in a temporary folder with stand-ins for its programs."""
+
+    def test_the_capture_does_not_depend_on_the_locale_of_the_administrators_workstation(self):
+        page = (ROOT / "docs" / "10-recovery.md").read_text().split("\n## A private application capture\n")[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stand_ins = {"bin/sudo": 'exec "$@"', "bin/systemctl": "exit 0", "bin/runuser": "echo data", "bin/tar": 'echo > "$4"',
+                         "usr/local/bin/semaphore": "echo version", "opt/ansible-venv/bin/python": "echo packages",
+                         "opt/ansible-venv/bin/ansible": '[[ $LC_ALL == C.UTF-8 ]] || { echo "unsupported locale setting" >&2; exit 1; }'}
+            for name, body in stand_ins.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(f"#!/bin/bash\n{body}\n")
+                (root / name).chmod(0o755)
+            result = subprocess.run(["bash", "-c", relocated(re.search(r"^```bash\n(.*?)^```", page, re.MULTILINE | re.DOTALL)[1], root)],
+                                    env={"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "LANG": "xx_XX.UTF-8", "LC_ALL": "xx_XX.UTF-8"},
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertRegex(result.stdout.splitlines()[-1], rf"^Private capture complete: {root}/var/backups/semaphore-guide/\w+$")
+
+
+@unittest.skipIf(os.geteuid() == 0, "the page's block removes folders; run as an ordinary account")
+class StartOverTests(unittest.TestCase):
+    """Stage 1's block for an installation that stopped, run on a tree in a temporary folder."""
+
+    PAGE = ROOT / "docs" / "stage-1-controller.md"
+    MADE = ("etc/semaphore/config.json", "etc/systemd/system/semaphore.service", "opt/ansible-venv/bin/pip",
+            "usr/local/bin/semaphore", "var/lib/semaphore/tmp/x", "srv/my lab/playbooks/x.yml",
+            "var/cache/ansible-semaphore-guide/semaphore")
+    DATA = {"install-controller.sh": "var/lib/postgresql/16/main/PG_VERSION", "install-controller-el9.sh": "var/lib/pgsql/data/PG_VERSION"}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.log = self.root / "commands"
+
+    def machine(self, installer):
+        """What a run of the installer leaves when it stops while it seeds Semaphore, and the commands of that system."""
+        for name in (*self.MADE, self.DATA[installer], "etc/postgresql/16/main/pg_hba.conf"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("")
+        (self.root / "etc/semaphore/known_hosts").write_text("")
+        subprocess.run(["git", "config", "--file", self.root / "etc/semaphore/gitconfig", "--add", "safe.directory",
+                        self.root / "srv/my lab"], check=True)
+        (self.root / "passwd").write_text("semaphore:x:990:990::/var/lib/semaphore:/usr/sbin/nologin\n")
+        # The command lines of the machine's processes; reading the installer is not running it.
+        self.processes = self.root / "commands.processes"
+        self.processes.write_text("less controller/install-controller.sh\nbash\n")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for tool in ("bash", "cat", "find", "git", "grep", "rm", "sed"):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        stand_ins = {"sudo": 'exec "$@"', "systemctl": 'echo "systemctl $*" >> "$COMMAND_LOG"',
+                     "getent": '[[ $1 == passwd ]] && grep "^$2:" "$ACCOUNTS"', "userdel": 'sed -i "/^$1:/d" "$ACCOUNTS"',
+                     "pgrep": '[[ $1 == -f ]] && grep -E -- "$2" "$COMMAND_LOG.processes"'}
+        if installer == "install-controller.sh":
+            # A package's script may read its input, which here must not be the rest of the block. The dpkg of
+            # the run that stopped holds its lock a little longer, and apt refuses until dpkg has finished.
+            stand_ins.update({
+                "apt-get": '[[ -e "$COMMAND_LOG.configured" ]] || { echo "E: dpkg was interrupted" >&2; exit 100; }\n'
+                           'echo "apt-get $* [$(cat)]" >> "$COMMAND_LOG"',
+                "dpkg": 'echo "dpkg $* [$(cat)]" >> "$COMMAND_LOG"\n'
+                        '[[ $(grep -c ^dpkg "$COMMAND_LOG") -ge 3 ]] || exit 2; echo > "$COMMAND_LOG.configured"',
+                "sleep": 'echo "sleep $*" >> "$COMMAND_LOG"'})
+        for name, body in stand_ins.items():
+            (self.bin / name).write_text(f"#!/bin/bash\n{body}\n")
+            (self.bin / name).chmod(0o755)
+
+    def run_shell(self, text):
+        return subprocess.run(["/bin/bash", "-c", text], capture_output=True, text=True, timeout=20,
+                              env={"PATH": str(self.bin), "COMMAND_LOG": str(self.log), "ACCOUNTS": str(self.root / "passwd")})
+
+    def start_over(self):
+        section = self.PAGE.read_text().split("\n### Start over after a stop\n")[1]
+        block = relocated(re.search(r"^```bash\n(.*?)^```", section, re.MULTILINE | re.DOTALL)[1], self.root)
+        # It removes folders, so nothing in it may name a place outside the temporary one.
+        self.assertEqual([path for path in re.findall(r"(?<![\w./])/[\w./-]*", block)
+                          if path not in ("/", "/dev/null") and not path.startswith(f"{self.root}/")], [])
+        return self.run_shell(block)
+
+    def preflight(self, installer):
+        """The installer's own question whether the VM is fresh, with the paths that installer adds."""
+        call = re.search(r"^controller_require_fresh_state.*$", (COMMON.parent / installer).read_text(), re.MULTILINE)[0]
+        return self.run_shell(relocated(COMMON.read_text().split("\n# ssh reads the system's client configuration")[0]
+                                        + f"\nlab_dir='/srv/my lab'\n{call}\n", self.root))
+
+    def test_after_it_the_installer_takes_the_vm_for_a_fresh_one(self):
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer):
+                self.setUp()
+                self.machine(installer)
+                refused = self.preflight(installer)
+                self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+                self.assertIn("Existing state:", refused.stdout)
+                result = self.start_over()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.splitlines()[-1], "Removed what the unfinished installation made. Run the installer again.")
+                accepted = self.preflight(installer)
+                self.assertEqual((accepted.returncode, accepted.stdout), (0, ""), accepted.stderr)
+                self.assertEqual((self.root / "passwd").read_text(), "")
+                commands = self.log.read_text().splitlines()
+                self.assertEqual(commands[0], "systemctl disable --now semaphore")
+                self.assertEqual([line for line in commands if not line.startswith("systemctl")],
+                                 [*["dpkg --configure -a []", "sleep 10"] * 2, "dpkg --configure -a []",
+                                  "apt-get -o DPkg::Lock::Timeout=600 purge -y postgresql-16 postgresql-common []"]
+                                 if installer == "install-controller.sh" else [])
+
+    def test_when_one_of_its_commands_fails_it_can_be_run_again(self):
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer):
+                self.setUp()
+                self.machine(installer)
+                (self.bin / "userdel").rename(self.bin / "works")
+                (self.bin / "userdel").write_text("#!/bin/bash\necho 'userdel: user semaphore is currently used by process 1' >&2; exit 8\n")
+                (self.bin / "userdel").chmod(0o755)
+                stopped = self.start_over()
+                self.assertEqual((stopped.returncode, stopped.stdout), (8, ""), stopped.stderr)
+                (self.bin / "works").replace(self.bin / "userdel")
+                again = self.start_over()
+                self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                accepted = self.preflight(installer)
+                self.assertEqual((accepted.returncode, accepted.stdout), (0, ""), accepted.stderr)
+
+    def test_an_installation_that_still_runs_keeps_everything(self):
+        # The installer's refusal names this block, also to a reader who starts it beside a first boot.
+        first_boot = (COMMON.parent / "first-boot.sh").read_text()
+        self.assertIn('bash "$script_dir/$installer" --apply --editor "$admin"', first_boot)
+        for command in ("bash controller/install-controller.sh --apply", "bash controller/install-controller-el9.sh --apply --expose https",
+                        "bash /home/svc_ansible/ansible-semaphore-guide/controller/install-controller.sh --apply --editor ada"):
+            with self.subTest(command=command):
+                self.setUp()
+                self.machine("install-controller.sh")
+                self.processes.write_text(f"bash\n{command}\n")
+                before = sorted(self.root.rglob("*"))
+                result = self.start_over()
+                self.assertEqual((result.returncode, result.stdout),
+                                 (1, "An installation is still running here; nothing was removed. Wait until it has ended.\n"), result.stderr)
+                self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_a_controller_that_is_installed_or_in_use_keeps_everything(self):
+        for sign, content in ((".guide-project-seeded", ""), (".practice-project-seeded", ""), ("known_hosts", "a trusted key\n")):
+            with self.subTest(sign=sign):
+                self.setUp()
+                self.machine("install-controller.sh")
+                (self.root / "etc/semaphore" / sign).write_text(content)
+                before = sorted(self.root.rglob("*"))
+                result = self.start_over()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "This controller is installed or in use; nothing was removed.\n")
+                self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_a_database_that_the_installer_did_not_make_is_kept(self):
+        # Its refusal names this block too, on a VM that had PostgreSQL before and on a controller built by
+        # hand, whose reader downloaded Semaphore into the home folder.
+        by_hand = (ROOT / "docs" / "manual-controller-ubuntu.md").read_text()
+        self.assertIn("~/.cache/ansible-semaphore-guide", by_hand)
+        self.assertNotIn("/var/cache/ansible-semaphore-guide", by_hand)
+        only_postgresql = ("etc/semaphore", "opt/ansible-venv", "var/lib/semaphore", "srv/my lab", "var/cache")
+        for installer, missing in (*((installer, only_postgresql) for installer in INSTALLERS), ("install-controller.sh", ("var/cache",))):
+            with self.subTest(installer=installer, missing=missing):
+                self.setUp()
+                self.machine(installer)
+                for folder in missing:
+                    shutil.rmtree(self.root / folder)
+                before = sorted(self.root.rglob("*"))
+                self.assertIn("Existing state:", self.preflight(installer).stdout)
+                result = self.start_over()
+                self.assertEqual((result.returncode, result.stdout),
+                                 (1, "There is no unfinished installation of the guide here; nothing was removed.\n"), result.stderr)
+                self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_the_installers_make_the_sign_of_an_installation_before_what_they_refuse_later(self):
+        self.assertIn("\n  cache=/var/cache/ansible-semaphore-guide\n", COMMON.read_text().split("\ncontroller_fetch_semaphore() {")[1])
+        for installer in INSTALLERS:
+            steps = (COMMON.parent / installer).read_text().split("\ncontroller_download\n")[1]
+            with self.subTest(installer=installer):
+                self.assertTrue(steps.startswith("controller_install_runtime\n"), steps[:80])
+
+    def test_the_pages_have_the_headings_that_the_messages_name(self):
+        for script, page, heading in (("controller-common.sh", "stage-1-controller.md", "Start over after a stop"),
+                                      ("first-boot.sh", "stage-1-controller.md", "Start over after a stop"),
+                                      ("create-admin.py", "11-troubleshooting.md", "The admin password is lost")):
+            with self.subTest(script=script):
+                text = (COMMON.parent / script).read_text().replace('\\"', '"')
+                self.assertIn(f'"{heading}"', text)
+                self.assertIn(page, text)
+                self.assertIn(heading, re.findall(r"(?m)^#+ (.*)$", (ROOT / "docs" / page).read_text()))
+
+
+@unittest.skipUnless(shutil.which("systemctl"), "systemctl is not installed")
+class ServiceUnitTests(unittest.TestCase):
+    """Which units start Semaphore, asked of systemctl itself in a folder that stands in for /."""
+
+    def starters(self, template):
+        with tempfile.TemporaryDirectory() as root:
+            units = Path(root, "etc", "systemd", "system")
+            units.mkdir(parents=True)
+            shutil.copy(COMMON.parent / "templates" / template, units / "semaphore.service")
+            subprocess.run(["systemctl", f"--root={root}", "enable", "semaphore.service"], check=True, capture_output=True)
+            return sorted(folder.name.removesuffix(".wants") for folder in units.glob("*.wants")
+                          if (folder / "semaphore.service").is_symlink())
+
+    def test_ubuntus_postgresql_unit_starts_semaphore_again(self):
+        # Ubuntu's package stops that unit for an update, which stops Semaphore, and starts only the unit again.
+        self.assertIn("\nRequires=postgresql@16-main.service\n", (COMMON.parent / "templates" / "semaphore.service").read_text())
+        self.assertEqual(self.starters("semaphore.service"), ["multi-user.target", "postgresql@16-main.service"])
+
+    def test_enterprise_linux_needs_no_second_starter(self):
+        # Its package restarts postgresql.service, and a restart of a required unit restarts Semaphore too.
+        self.assertIn("\nRequires=postgresql.service\n", (COMMON.parent / "templates" / "semaphore-el9.service").read_text())
+        self.assertEqual(self.starters("semaphore-el9.service"), ["multi-user.target"])
+
+
 class WordingTests(unittest.TestCase):
     """What the guide installs, seeds and runs is named after what it does, not as practice material."""
 
@@ -612,9 +876,10 @@ printf 'CONTINUED\\n'
                 self.assertNotIn("CONTINUED", result.stdout)
                 self.assertIn("Installing PostgreSQL 16 failed", result.stdout)
                 if state:
-                    # A rerun is refused anyway, so the runtime stays for the manual recovery.
+                    # A rerun is refused anyway, so the runtime stays until the reader starts over.
                     self.assertTrue(runtime.is_dir())
-                    self.assertIn("refuses to run again", result.stdout)
+                    self.assertIn('refuses to run again as it is', result.stdout)
+                    self.assertIn('docs/stage-1-controller.md, "Start over after a stop"', result.stdout)
                 else:
                     self.assertFalse(runtime.exists())
                     self.assertIn("rerun --apply", result.stdout)
@@ -768,6 +1033,7 @@ controller_seed_lab
                 for relative in ("ansible.cfg", "playbooks/stig/audit.yml", "playbooks/stig/apply.yml",
                                  "playbooks/tasks/stig_scan.yml", "scripts/summarize_xccdf.py"):
                     self.assertEqual((lab / relative).read_bytes(), (ROOT / relative).read_bytes())
+                self.assertTrue((lab / "playbooks/callback_plugins/__pycache__").is_dir())
                 for path in [lab, *lab.rglob("*")]:
                     with self.subTest(path=path.relative_to(lab)):
                         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o2750 if path.is_dir() else 0o640)
@@ -779,6 +1045,25 @@ controller_seed_lab
                                           "host_vars/target.yml", "group_vars/lab.yml"],
                                          capture_output=True, text=True, check=True).stdout.splitlines()
                 self.assertEqual(ignored, ["inventories/lab.ini", "host_vars/target.yml", "group_vars/lab.yml"])
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-core is not installed")
+    def test_an_administrators_run_under_umask_077_leaves_pythons_folder_open_to_the_service(self):
+        # Ansible ends every job of an account that may not list a folder below its plugins.
+        with tempfile.TemporaryDirectory() as directory:
+            result, lab = self.populate(directory)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            (lab / "inventories/lab.ini").write_text("[lab]\nhere ansible_connection=local\n")
+            (lab / "playbooks/site/mine.yml").write_text("- hosts: lab\n  gather_facts: false\n  tasks: []\n")
+            environment = {name: value for name, value in os.environ.items() if name != "PYTHONDONTWRITEBYTECODE"}
+            folder = lab / "playbooks/callback_plugins/__pycache__"
+            for made_beforehand in (True, False):
+                with self.subTest(made_beforehand=made_beforehand):
+                    if not made_beforehand:
+                        shutil.rmtree(folder)
+                    subprocess.run(["bash", "-c", "umask 077; ansible-playbook playbooks/site/mine.yml --limit lab"],
+                                   cwd=lab, env={**environment, "HOME": directory}, capture_output=True, check=True, timeout=60)
+                    self.assertEqual(len(list(folder.iterdir())), 1)
+                    self.assertEqual(folder.stat().st_mode & 0o050 == 0o050, made_beforehand)
 
     def test_unreadable_inventory_refuses_api_seed(self):
         with tempfile.TemporaryDirectory() as directory:

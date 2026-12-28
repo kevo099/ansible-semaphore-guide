@@ -17,13 +17,21 @@ up to the version of the guide in this copy, without reinstalling anything:
     Git history;
   - creates the folder's content/ directory, with one folder per STIG system
     and version, for SCAP files you supply;
+  - creates playbooks/callback_plugins/__pycache__ for Python, or opens it to the
+    semaphore account again: a run under umask 077 leaves it closed, and then
+    every Semaphore job fails;
   - adds the variable groups, template tabs and templates this release seeds
-    that the Semaphore project lacks, and puts seeded templates that have no
+    that the Semaphore project lacks, those for Prod once the project has the
+    inventory inventories/prod.ini, and puts seeded templates that have no
     tab on theirs, after saving the templates as they were;
+  - gives the seeded Health report, Baseline, Patch, STIG audit, Users and
+    Webserver templates a Limit in the Run dialog, where you have not changed
+    their Ansible options; Users and Webserver then ask for one machine and no
+    longer run on all of them;
   - lists the seeded templates, tab and variable group this release replaces,
     and keeps them unless you pass --remove-replaced.
 It does not change Semaphore, PostgreSQL, Ansible, the inventory, keys or other
-template settings; when the Ansible runtime or Semaphore's SSH settings are older
+template settings; when the Ansible runtime, Semaphore or its settings are older
 than this copy, it says so and names controller/update-runtime.sh, which updates
 those. It stops, changing nothing, when the lab folder has
 uncommitted changes to guide files, staged changes, links where guide files
@@ -64,7 +72,7 @@ command -v python3.12 >/dev/null || { echo 'python3.12 is missing; the installer
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 status=0
 python3.12 "$script_dir/update-controller.py" "$@" || status=$?
-# The Ansible runtime and Semaphore's SSH settings are outside this tool's reach. After a
+# The Ansible runtime, Semaphore and its settings are outside this tool's reach. After a
 # plan or an update, name them when they are older than this copy too; this never changes
 # the result above.
 if [[ $status == 0 || $status == 1 ]]; then

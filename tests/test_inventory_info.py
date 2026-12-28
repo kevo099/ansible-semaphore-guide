@@ -33,7 +33,7 @@ SET_PASSWORD = "svc_ansible:$6$salt$hash:20000:0:99999:7:::\n"
 class CollectorTests(unittest.TestCase):
 
     def test_group_mapping(self):
-        for distro in ("rhel", "almalinux", "rocky"):
+        for distro in ("rhel", "almalinux", "rocky", "ol"):
             self.assertEqual(
                 API["group_for"]({"ID": distro, "VERSION_ID": "9.8"}),
                 "enterprise_linux",
@@ -91,6 +91,8 @@ class CollectorTests(unittest.TestCase):
             # Ansible's names for the controller and group names, which add-target.sh refuses.
             ("name", "localhost"), ("name", "127.0.0.1"), ("name", "all"), ("name", "ungrouped"),
             ("name", "lab"), ("name", "ubuntu"), ("name", "enterprise_linux"),
+            ("name", "Prod."), ("name", "PROD_UBUNTU"), ("name", "prod_enterprise_linux"),
+            ("name", "Lab.."), ("name", "LOCALHOST."),
             ("address", "host.example.test"), ("address", f"{TEST_NET}.10;id"),
             ("group", "lab"),
             ("fingerprint", "SHA256:short"), ("fingerprint", FINGERPRINT + " x"),
@@ -172,6 +174,12 @@ class CollectorTests(unittest.TestCase):
         text, _ = self.collect(hostname="ubuntu", name="lab-ubuntu")
         self.assertTrue(text.endswith(f"\nname=lab-ubuntu\naddress={TEST_NET}.10\ngroup=ubuntu"
                                       f"\nfingerprint={FINGERPRINT}\n"))
+
+    def test_cloud_hostnames_and_descriptive_aliases_keep_their_spelling(self):
+        for alias in ("ip-192-0-2-5", "i-0123456789abcdef0", "Prod-web", "prod.example.test"):
+            with self.subTest(alias=alias):
+                text, _ = self.collect(name=alias)
+                self.assertIn(f"\nname={alias}\n", text)
 
     def test_full_output_fits_azure_and_reports_sudo_failure_without_secrets(self):
         text, _ = self.collect(visudo=1, name="n" * 63)

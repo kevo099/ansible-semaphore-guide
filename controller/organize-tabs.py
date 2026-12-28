@@ -6,8 +6,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 
 
+sys.dont_write_bytecode = True  # Run with sudo: no root-owned files in the reader's copy of the guide.
 spec = importlib.util.spec_from_file_location("seed_semaphore", Path(__file__).with_name("seed-semaphore.py"))
 seed = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(seed)

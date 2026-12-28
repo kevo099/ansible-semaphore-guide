@@ -131,7 +131,7 @@ firewall() {  # firewall add|remove https|3000/tcp
 
 wait_ping() {
   for _ in {1..30}; do
-    if curl -fs -o /dev/null http://127.0.0.1:3000/api/ping; then return 0; fi
+    if curl --noproxy '*' -fs -o /dev/null http://127.0.0.1:3000/api/ping; then return 0; fi
     sleep 1
   done
   echo 'Semaphore did not answer on loopback within 30 seconds; see: sudo journalctl -u semaphore'; exit 1

@@ -16,7 +16,8 @@
       {{ item.name }} was created from {{ found_image }}, and Azure keeps a VM's image, so
       {{ planned_image }} would not be used. Put the original image back in vars.yml, or delete the VM
       with az vm delete -g {{ azure_resource_group }} -n {{ item.name }} --yes and run this playbook
-      again; the new VM has new host keys to pin.
+      again. The new VM gets the same address and new host keys, so retire the old one on the controller
+      first, with sudo bash controller/remove-target.sh --name {{ item.name }}
     quiet: true
   # Ansible renders fail_msg for every item, so both names must work for any image.
   vars:

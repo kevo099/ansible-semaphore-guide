@@ -22,7 +22,7 @@ the campaign did not exercise it.
 | --- | --- | --- | --- |
 | Several variable groups per template | Community | caveats: later-created group wins on duplicate keys | [14](14-inputs-and-templates.md) |
 | Variable-group secrets (`var`, `env`) | Community | caveats: not masked if printed; `var` values visible in the controller's process list | [14](14-inputs-and-templates.md), [15](15-identity.md) |
-| Surveys: string, integer, text, enum, defaults, `env` target | Community | caveats: rules enforced by the UI only; values evaluated as templates | [14](14-inputs-and-templates.md) |
+| Surveys: string, integer, text, enum, defaults, `env` target | Community | caveats: in 2.19.12 the UI alone enforced the rules, since 2.19.19 the API refuses undeclared variables and wrong integer or enum values; values evaluated as templates | [14](14-inputs-and-templates.md) |
 | Limit, branch and argument overrides | Community | passed; ignored unless the template allows them | [14](14-inputs-and-templates.md) |
 | Template views | Community | not tested | [14](14-inputs-and-templates.md) |
 | Build and Deploy templates, autorun | Community | passed | [14](14-inputs-and-templates.md) |

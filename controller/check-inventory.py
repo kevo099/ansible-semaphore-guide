@@ -71,8 +71,11 @@ def ping_settings(client, project_id, lab, *, preflight=False):
         if limits and any(a in ("-l", "--limit") or a.startswith("--limit=") for a in args):
             raise SelectionError("Ping has two limits. Keep one in the template Limit field.")
         raise SelectionError("Ping has custom CLI arguments. Review them and use the template Limit field.")
-    if not isinstance(limits, list) or not limits or any(not NAME.fullmatch(item) for item in limits):
-        raise SelectionError("Check the Ping Limit. Automatic checking supports plain host or group names.")
+    if not isinstance(limits, list) or not limits or any(item == "all" or not NAME.fullmatch(item) for item in limits):
+        raise SelectionError("Check the Ping Limit. Automatic checking supports plain host or group names, not all or *.")
+    if "lab" in limits and len(set(limits)) > 1:
+        raise SelectionError("The Ping Limit names lab and others beside it, which is every machine in lab. "
+                             "Keep one or the other.")
     if (params.get("allow_override_limit") or params.get("allow_override_inventory")
             or template.get("allow_override_args_in_task")):
         print("Launch overrides enabled. Checking the saved defaults only.")
@@ -87,13 +90,17 @@ def settings(lab, project_id, *, preflight=False):
     client = seed.Client(seed.API, os.environ.get("SEMAPHORE_API_TOKEN") or None)
     try:
         seed.log_in(client, seed.ADMIN_LOGIN, ask=preflight)
-    except (SystemExit, OSError):
+    except (SystemExit, OSError) as error:
         if preflight:
             raise SelectionError("Preflight needs a working Semaphore login. Check access or use "
                                  "SEMAPHORE_API_TOKEN with project read access.") from None
         if project_id is not None or client.token:
             raise SelectionError("Could not verify the requested Semaphore project or API token. Check access.") from None
-        print("Local check only. Semaphore login unavailable. Verify the template in the UI or use SEMAPHORE_API_TOKEN.")
+        # The scripts call this through sudo, which drops the reader's variables: name a way that asks.
+        reason = ("Semaphore did not answer" if isinstance(error, OSError) else
+                  "the installer's admin password does not log in to Semaphore, as after the change in Stage 1")
+        print(f"Checked the inventory only: {reason}.\nTo check the saved Ping template too, with your own login: "
+              "sudo python3.12 -I controller/check-inventory.py --preflight")
         return PING, "lab"
     try:
         if not project_id:
@@ -125,11 +132,14 @@ def check_controller():
     except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
         raise SelectionError("Controller readiness failed. Run sudo python3.12 -I controller/check-controller.py "
                              "for details.") from None
-    # Only model the guide's SSH options, with or without connection reuse.
+    # Only model the guide's SSH options: today's, and those of controllers that
+    # update-runtime.sh has not brought up to date.
     env = json.loads(CONFIG.read_text())["env_vars"]
     trust = f"-o UserKnownHostsFile={KNOWN_HOSTS} -o StrictHostKeyChecking=yes"
     reuse = "-o ControlMaster=auto -o ControlPersist=60s "
-    if (env.get("ANSIBLE_SSH_ARGS", "").split() not in (trust.split(), (reuse + trust).split())
+    alive = "-o ServerAliveInterval=15 -o ServerAliveCountMax=8 "
+    if (env.get("ANSIBLE_SSH_ARGS", "").split() not in [
+            (options + trust).split() for options in (reuse + alive, alive + reuse, reuse, "")]
             or any(key.startswith("ANSIBLE_SSH_") and key != "ANSIBLE_SSH_ARGS" for key in env)):
         raise SelectionError("Review the controller's custom SSH settings. Preflight expects the guide's "
                              "strict settings and /etc/semaphore/known_hosts.")
@@ -236,7 +246,7 @@ def check(lab, playbook, limit, expected, cli=service_cli, *, preflight=False):
                     reason = "custom SSH settings, review host_vars and group_vars"
                 elif preflight and not has_host_key(destination):
                     reason = "no usable SSH host key entry, verify the fingerprint from the target console"
-        print(f"{name} — {reason}")
+        print(f"{name}: {reason}")
         failed |= reason != "selected"
     if failed:
         if preflight:

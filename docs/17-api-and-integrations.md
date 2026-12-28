@@ -32,7 +32,7 @@ Keep existing project credentials.
 Open `http://127.0.0.1:8088/swagger`; it loaded without authentication in the
 campaign. Its schema says **2.16.14** and omits token expiry, `X-Has-Next`, and
 the incoming receiver. Use it for discovery; verify fields against responses and
-the pinned 2.19.12 implementation.
+the source of the release you run.
 
 A user API token acts as its user; it is not scoped to a project or resource.
 Use a dedicated low-privilege user per integration, with membership only where
@@ -128,8 +128,13 @@ template `environment_ids` selects groups; task `environment` supplies extra
 variables. Do not put `environment_ids` in a task creation body.
 
 A locked template keeps its own limit and branch despite task overrides. The request
-repeats the fixed host; the template controls it. Task extra variables can still
-override group values: keep them empty here; see [inputs](14-inputs-and-templates.md).
+repeats the fixed host; the template controls it. Extra variables have such a gate
+since 2.19.19: this route answers **400**, `variable "NAME" is not declared in the
+template survey`, to one that the template's survey does not list, and to a value
+that does not fit an integer or enum field. A required field left out still passes.
+In 2.19.12 any variable reached the play. A declared one overrides the groups' value;
+see [inputs](14-inputs-and-templates.md). In the 2.19.21 source only this route makes
+that check: a schedule or an incoming integration passes on whatever variables it holds.
 
 ## Do: launch and poll one task
 
@@ -169,8 +174,9 @@ else
 fi
 ```
 
-Even HTTP 500 can leave a task row: the campaign saw that with malformed inner
-`environment` JSON. After any failed or ambiguous POST, reconcile history first.
+Even HTTP 500 can leave a task row: the campaign saw that in 2.19.12 with malformed
+inner `environment` JSON, which 2.19.21 answers with 400. After any failed or
+ambiguous POST, reconcile history first.
 
 ## Check: read the effect and history
 
