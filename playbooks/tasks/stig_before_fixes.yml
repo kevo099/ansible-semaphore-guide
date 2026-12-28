@@ -272,9 +272,10 @@
     stig_pam_note: >-
       Another product changed the PAM files, so the fixes will leave the rules about logins alone. To close those too, first
       make the profile in chapter 9, Machines whose PAM files another product changed.
+    stig_fips_wanted: "{{ stig_fips_mode | default(false) | bool }}"
     stig_fips_note: >-
-      The fixes switch on FIPS mode. On an Azure VM first make the setting that Run Command needs then; docs/platform-azure.md
-      has it.
+      {{ 'The fixes switch' if 'fips' in stig_report.fixes_would else 'With stig_fips_mode this run switches' }} on FIPS mode.
+      On an Azure VM first make the setting that Run Command needs then; docs/platform-azure.md has it.
   ansible.builtin.set_fact:
     stig_renew_password: "{{ stig_renew }}"
     stig_first: >-
@@ -294,7 +295,7 @@
          + ([stig_keys_note] if stig_ed25519_only | reject('equalto', stig_login) | list else [])
          + ([stig_removed_note] if stig_removed else [])
          + ([stig_pam_note] if stig_pam.stdout | default('') else [])
-         + ([stig_fips_note] if 'fips' in stig_report.fixes_would else []) }}
+         + ([stig_fips_note] if 'fips' in stig_report.fixes_would or stig_fips_wanted else []) }}
 
 # With the counts in its first line, this last part of an audit is the overview of all machines.
 - name: Say what to do before STIG apply

@@ -23,8 +23,8 @@ The whole upgrade is at most five steps, each described below:
 2. [Apply the update](#do-apply-the-update) to the lab folder and the
    Semaphore project.
 3. [Update Ansible, Semaphore and its settings](#do-update-the-ansible-runtime-and-semaphores-ssh-settings),
-   when the last lines of the plan name them. For `v1.17.0` they do on every
-   controller installed earlier.
+   when the last lines of the plan name them. For `v1.18.0` they do on every
+   controller installed before `v1.17.0`.
 4. If you like, [bring machines you added earlier to the current
    standard](#do-bring-earlier-machines-to-the-current-standard).
 5. If you like, [move the jobs to the tabs that the pages name](task-tabs.md#organize-an-existing-project).
@@ -380,6 +380,18 @@ updated controller accepts. Make them again from this copy of the guide, so that
 new machines get the checks of today:
 [the file for new VMs](stage-3-new-vms-cloud-init.md#do-put-the-service-key-into-cloud-inityaml),
 [the script](stage-2-existing-machines.md#alternative-environment-variables-or-edited-constants).
+
+## What `v1.18.0` changes in the STIG jobs
+
+- **STIG apply** can switch FIPS mode on in the same run, with
+  [`stig_fips_mode`](09-security-benchmarks.md#what-the-content-leaves-to-you) in
+  its variable group. Without it nothing changes, and its last message names the
+  setting while the rule about FIPS mode fails.
+- **STIG apply on Ubuntu** refreshes the package lists before the fixes, and
+  applies no fix when it cannot. With old lists the fixes installed no package
+  and said nothing.
+
+The update adds no job and no tab.
 
 ## What `v1.17.0` changes in the day-to-day jobs
 
