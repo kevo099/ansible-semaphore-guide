@@ -836,8 +836,7 @@ else has:
 ```bash
 group=RESOURCE_GROUP vm=VM_NAME storage=STORAGE_NAME
 region=$(az vm show -g "$group" -n "$vm" --query location -o tsv)
-az storage account create -g "$group" -n "$storage" --location "$region" \
-  --sku Standard_LRS --min-tls-version TLS1_2
+az storage account create -g "$group" -n "$storage" --location "$region" --sku Standard_LRS
 ```
 
 Then stop the VM, open its recovery points, and choose **Restore VM**, **Replace

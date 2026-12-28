@@ -365,9 +365,10 @@ failed, and the Health report ends green unless you ask for more.
 4. Give Semaphore a receiver, as
    [chapter 16](16-semaphore-operations.md#do-deliver-a-practice-notification) shows:
    the mail server in `/etc/semaphore/config.json`, then **Allow alerts for this
-   project** in the project's settings and **Send alerts** on your own account. Add
-   `"web_host"` to the same file, with the address at which you open Semaphore, such as
-   `"https://CONTROLLER_ADDRESS"`: without it the link in the message leads nowhere.
+   project** in the project's settings and **Send alerts** on your own account. The link
+   in the message is only a path. Where you open Semaphore through the
+   [tunnel](appendices/browser-access.md#private-tunnel), `"web_host": "http://127.0.0.1:3000"`
+   in the same file makes it a link to the job.
 5. Open **Schedule → New Schedule → Cron**, choose **Health report**, and enter
    `0 6 * * *`. The time is UTC; `CRON_TZ=Europe/Berlin 0 6 * * *` takes another zone.
    Make a second one for **Prod · Health report**. A machine that is off on purpose you
