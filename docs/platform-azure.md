@@ -710,9 +710,11 @@ sudo systemctl disable --now mcelog; sudo systemctl reset-failed mcelog
 ```
 
 On Oracle Linux with [accelerated networking](https://learn.microsoft.com/azure/virtual-network/accelerated-networking-how-it-works),
-`NetworkManager-wait-online` waits a minute at every start for the second interface,
-which never gets an address of its own. This stops NetworkManager from connecting
-interfaces that have no configuration. In the test a start took 75 seconds without it:
+`NetworkManager-wait-online` can wait a minute at every start for the second interface,
+which never gets an address of its own, and then fail. In the test it did on
+`Standard_D2als_v6`, where that interface uses the `mlx5_core` driver, and not on
+`Standard_D2als_v7`, where it uses `mana`. This stops NetworkManager from connecting
+interfaces that have no configuration. A start took 74 seconds without it and 12 with it:
 
 ```bash
 printf '[main]\nno-auto-default=*\n' | sudo tee /etc/NetworkManager/conf.d/90-azure.conf
