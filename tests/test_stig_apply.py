@@ -1,9 +1,12 @@
 """What a STIG run decides before the vendor's first fix, and what it tells the reader, rendered by ansible-core."""
 
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+
+import yaml
 
 from test_playbook_contracts import ROOT, SKIPPED, Templar, command, kept, named, rendered, scan_task, tasks, trusted
 
@@ -508,8 +511,12 @@ class BeforeTheFirstFixTests(unittest.TestCase):
     def test_every_refusal_comes_first_and_the_stop_line_stands_right_above_the_fixes(self):
         names = [task["name"] for task in APPLY["tasks"]]
         stop = names.index("Say what is true if this run stops below this line")
-        self.assertEqual(names[stop + 1:stop + 6],
+        # FIPS mode, when it was asked for, is switched on after the fixes and before the one restart.
+        self.assertEqual(names[stop + 1:stop + 11],
                          ["Apply the vendor remediation on Enterprise Linux", "Apply the vendor remediation on Ubuntu",
+                          "Look whether FIPS mode is on", "Look whether FIPS mode waits for a restart on Enterprise Linux",
+                          "Switch FIPS mode on with the vendor's tool on Enterprise Linux",
+                          "Look whether FIPS mode waits for a restart on Ubuntu", "Switch FIPS mode on with Ubuntu Pro",
                           "Fetch the record of what each fix did to the controller", "Reboot only when explicitly approved",
                           "Record the posture after remediation"])
         self.assertFalse([task["name"] for task in APPLY["tasks"][stop:] if "ansible.builtin.assert" in task])
@@ -537,6 +544,112 @@ class BeforeTheFirstFixTests(unittest.TestCase):
         self.assertFalse(holds(refusal, stig_content_file="content/rhel/9"))
         # A group for hosts of every system names the folder of each host, which is not known at this point.
         self.assertFalse(holds(refusal, stig_content_file=trusted("content/{{ stig_systems[stig_os_key].folder }}")))
+
+
+@unittest.skipUnless(Templar, "needs ansible-core, as CI installs it")
+class OwnersPartTests(unittest.TestCase):
+    """Except on Oracle Linux the content has no fix for FIPS mode, and on Ubuntu its fixes need fresh package lists."""
+
+    REPORT = named(APPLY["tasks"], "Explain what to verify next")
+    AFTER = dict(REPORT, failed_by_category={"CAT I": 3, "CAT II": 6, "CAT III": 2, "unrated": 0}, failed_before=259,
+                 next_counts={"by_hand": 11}, failed_cat_i_ids=["RHEL-09-212010", "RHEL-09-212020", "RHEL-09-671010"])
+    NEVER = command(0, "Password expires\t\t\t\t\t: never")
+
+    def last(self, cat_i=None, **changes):
+        report = self.AFTER if cat_i is None else dict(self.AFTER, failed_cat_i_ids=cat_i)
+        run = {"allow_reboot": True, "stig_is_controller": False, "stig_password_dates": self.NEVER, "stig_fips_mode": False,
+               "stig_fips_el": SKIPPED, "stig_fips_ubuntu": SKIPPED, "stig_report": report, **changes}
+        lines = answer(self.REPORT, self.REPORT["ansible.builtin.debug"]["msg"], **run)
+        for line in lines:
+            self.assertNotRegex(line, r"\n|  ")
+        return lines[3:-1]
+
+    def test_fips_mode_stays_off_until_the_owner_asks_for_it(self):
+        self.assertEqual(self.last(["RHEL-09-671010"]), [
+            "FIPS mode is off, which is CAT I, and the content leaves it to you. To have this job switch it on with the vendor's tool, "
+            'add "stig_fips_mode": true to its variable group. Chapter 9 says what to know first.'])
+        self.assertEqual(self.last(["UBTU-24-600030"])[0][:21], "FIPS mode is off, whi")
+        self.assertIs(yaml.safe_load((ROOT / "playbooks/stig/apply.yml").read_text())[0]["vars"]["stig_fips_mode"], False)
+        self.assertIn("| `stig_fips_mode` | `false` | STIG apply |", (ROOT / "docs/settings.md").read_text())
+
+    def test_what_the_vendors_tool_did_is_in_the_last_message(self):
+        asked = dict(stig_fips_mode=True, stig_fips_el=command(0, "FIPS mode will be enabled."))
+        # After the restart the rule passes, so there is nothing to say.
+        self.assertEqual(self.last([], **asked), [])
+        self.assertEqual(self.last(["RHEL-09-671010"], **asked), [
+            "FIPS mode is switched on, and the scan after the restart still fails its rule. Look at /proc/sys/crypto/fips_enabled "
+            "on the machine."])
+        # So it is where the tool had run in an earlier job.
+        self.assertEqual(self.last(["RHEL-09-671010"], stig_fips_mode=True)[0][:29], "FIPS mode is switched on, and")
+        for waiting in (dict(allow_reboot=False), dict(stig_is_controller=True)):
+            with self.subTest(waiting=waiting):
+                self.assertEqual(self.last(["RHEL-09-671010"], **asked, **waiting),
+                                 ["FIPS mode is switched on and takes effect with the next restart."])
+        refused = dict(command(1), stderr_lines=["One moment, checking your subscription first", "This machine is not attached to an Ubuntu Pro subscription."])
+        self.assertEqual(self.last(["UBTU-24-600030"], stig_fips_mode=True, stig_fips_ubuntu=refused), [
+            "FIPS mode could not be switched on. The vendor's tool said: This machine is not attached to an Ubuntu Pro subscription."])
+
+    def test_the_vendors_tool_runs_only_where_fips_mode_is_off(self):
+        names = ("Look whether FIPS mode is on", "Look whether FIPS mode waits for a restart on Enterprise Linux",
+                 "Switch FIPS mode on with the vendor's tool on Enterprise Linux", "Look whether FIPS mode waits for a restart on Ubuntu",
+                 "Switch FIPS mode on with Ubuntu Pro")
+        now, marker, el, status, ubuntu = (named(APPLY["tasks"], name) for name in names)
+        self.assertEqual([task["ansible.builtin.command"]["argv"] for task in (now, el, status, ubuntu)],
+                         [["cat", "/proc/sys/crypto/fips_enabled"], ["fips-mode-setup", "--enable"], ["pro", "status", "--format", "json"],
+                          ["pro", "enable", "fips-updates", "--assume-yes"]])
+        self.assertEqual(marker["ansible.builtin.stat"], {"path": "/etc/system-fips"})
+        for task in (now, el, status, ubuntu):
+            # The fixes are applied by now: a tool that fails must not end the run before the restart and the second scan.
+            self.assertIs(task["failed_when"], False)
+        for task in (now, marker, el, status, ubuntu):
+            self.assertFalse(looks(task, stig_fips_mode=False))
+
+        def enterprise(kernel, switched):
+            return looks(el, stig_fips_mode=True, stig_fips_now=command(0, kernel), stig_fips_waits={"changed": False, "stat": {"exists": switched}})
+
+        # Off; switched on and waiting for the restart, as after Oracle's own fix; on.
+        self.assertEqual([enterprise("0", False), enterprise("0", True), enterprise("1", True)], [True, False, False])
+        debian = dict(RUN["ansible_facts"], os_family="Debian", distribution="Ubuntu")
+
+        def pro(*services, kernel=""):
+            status = command(0, json.dumps({"attached": True, "services": [{"name": name, "status": state} for name, state in services]}))
+            return looks(ubuntu, stig_fips_mode=True, ansible_facts=debian, stig_fips_pro=status,
+                         stig_fips_now=command(0, kernel) if kernel else command(1))
+
+        # An Ubuntu kernel without FIPS has no such file, and cat fails.
+        self.assertTrue(pro(("esm-infra", "enabled"), ("fips-updates", "disabled"), ("usg", "enabled")))
+        self.assertFalse(pro(("fips-updates", "enabled")))
+        self.assertFalse(pro(("fips", "enabled"), ("fips-updates", "disabled")))
+        self.assertFalse(pro(("fips-updates", "disabled"), kernel="1"))
+        # Where pro cannot say, pro enable says why.
+        self.assertTrue(looks(ubuntu, stig_fips_mode=True, ansible_facts=debian, stig_fips_pro=command(1), stig_fips_now=command(1)))
+        self.assertEqual(answer(ubuntu, ubuntu["environment"], stig_is_controller=True), {"NEEDRESTART_SUSPEND": "1"})
+
+    def test_ubuntus_package_lists_are_refreshed_before_the_fixes_or_nothing_is_applied(self):
+        names = [task["name"] for task in APPLY["tasks"]]
+        refresh, refuse = (named(APPLY["tasks"], name) for name in ("Refresh Ubuntu's package lists", "Refuse the fixes while Ubuntu's package lists"))
+        self.assertEqual((refresh["ansible.builtin.apt"], refresh["when"]), ({"update_cache": True, "lock_timeout": 600}, "ansible_facts['os_family'] == 'Debian'"))
+        # Between the last refusal about the machine and the line above the first fix.
+        self.assertEqual(names[names.index(refuse["name"]) - 2:names.index(refuse["name"]) + 2],
+                         ["Refuse the fixes while something has to be done before them", refresh["name"], refuse["name"],
+                          "Say what is true if this run stops below this line"])
+        self.assertTrue(holds(refuse, stig_lists=SKIPPED))
+        self.assertTrue(holds(refuse, stig_lists={"changed": True, "cache_updated": True, "cache_update_time": 1798455000}))
+        # As the module said it with a package source that did not answer.
+        offline = {"changed": False, "failed": False, "msg": "Failed to update apt cache after 5 retries: "}
+        self.assertFalse(holds(refuse, stig_lists=offline))
+        self.assertEqual(says(refuse, stig_lists=offline),
+                         "No fix was applied to lab-alma. Its package lists could not be refreshed, and the fixes would install nothing with old "
+                         "ones. apt said: Failed to update apt cache after 5 retries. Repair the package sources, as Patch preview needs them "
+                         "too, and run this again.")
+
+    def test_the_list_before_the_fixes_names_what_fips_mode_means_on_azure(self):
+        self.assertEqual(listed("stig_also", stig_fips_mode=True), [
+            "With stig_fips_mode this run switches on FIPS mode. On an Azure VM first make the setting that Run Command needs then; "
+            "docs/platform-azure.md has it."])
+        self.assertEqual(listed("stig_also", stig_fips_mode=True, stig_report=dict(REPORT, fixes_would=["fips"]))[0][:16], "The fixes switch")
+        # The audit has no such variable.
+        self.assertEqual(listed("stig_also", play=AUDIT), [])
 
 
 @unittest.skipUnless(Templar, "needs ansible-core, as CI installs it")

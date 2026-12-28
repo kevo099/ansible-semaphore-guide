@@ -24,6 +24,10 @@
     # neither scanned nor fixed. See audit.yml for the file that each host uses without it.
     stig_tailoring_file: ''
     allow_reboot: false
+    # With true, this run also switches FIPS mode on with the vendor's own tool, which the
+    # content leaves to the machine's owner, except on Oracle Linux. Chapter 9 says what to
+    # know first.
+    stig_fips_mode: false
     # A Semaphore survey answer is a string; converting it here keeps the
     # approval check a real boolean. From the CLI pass -e '{"stig_confirm": true}'.
     stig_confirm: "{{ recovery_snapshot_ack | default('') == 'SNAPSHOT READY' }}"
@@ -169,6 +173,28 @@
           these changes, and run this again. STIG audit shows the same list and changes nothing.
         quiet: true
 
+    # The fixes install packages. With package lists older than the archive's last update, apt
+    # asks for versions that are gone, gets 404 and installs nothing, and usg goes on without a
+    # word: after one such run the audit service, chrony and four more were missing, and their
+    # rules stayed open. On Enterprise Linux dnf refreshes its own data.
+    - name: Refresh Ubuntu's package lists, from which the fixes install packages
+      ansible.builtin.apt:
+        update_cache: true
+        lock_timeout: 600
+      register: stig_lists
+      failed_when: false
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Refuse the fixes while Ubuntu's package lists cannot be refreshed
+      ansible.builtin.assert:
+        that:
+          - stig_lists is skipped or stig_lists.cache_updated | default(false)
+        fail_msg: >-
+          No fix was applied to {{ inventory_hostname }}. Its package lists could not be refreshed, and the fixes
+          would install nothing with old ones. apt said: {{ stig_lists.msg | default('nothing') | trim | regex_replace('[:. ]+$', '') }}.
+          Repair the package sources, as Patch preview needs them too, and run this again.
+        quiet: true
+
     # A run can stop anywhere below, when the machine does not answer again or the scanner
     # fails, and Ansible's own error says nothing about the state it leaves. A rescue block
     # would miss a machine that is unreachable, so this line stands above whatever follows.
@@ -232,6 +258,70 @@
       changed_when: true
       when: ansible_facts['os_family'] == 'Debian'
 
+    # The content has no fix for FIPS mode, except on Oracle Linux: the vendors want it chosen
+    # when a machine is installed and leave a later switch to its owner. With stig_fips_mode
+    # this run makes that switch with the vendor's own tool, after the fixes and before the
+    # restart that it needs. fips-mode-setup --check cannot say whether that is still to do: after
+    # the fixes, which set a FIPS crypto policy, it ends with 1 and "Inconsistent state" while
+    # FIPS mode is off, and also while it is switched on and waits for its restart. The kernel
+    # says whether it is on, and /etc/system-fips is there from the moment it is switched on.
+    # Neither tool ends the run when it fails: the fixes are applied by now, and the last
+    # message says what happened.
+    - name: Look whether FIPS mode is on
+      ansible.builtin.command:
+        argv: [cat, /proc/sys/crypto/fips_enabled]
+      register: stig_fips_now
+      changed_when: false
+      failed_when: false
+      when: stig_fips_mode | bool
+
+    - name: Look whether FIPS mode waits for a restart on Enterprise Linux
+      ansible.builtin.stat:
+        path: /etc/system-fips
+      register: stig_fips_waits
+      when:
+        - stig_fips_mode | bool
+        - ansible_facts['os_family'] == 'RedHat'
+
+    - name: Switch FIPS mode on with the vendor's tool on Enterprise Linux
+      ansible.builtin.command:
+        argv: [fips-mode-setup, --enable]
+      register: stig_fips_el
+      changed_when: stig_fips_el.rc == 0
+      failed_when: false
+      when:
+        - stig_fips_mode | bool
+        - ansible_facts['os_family'] == 'RedHat'
+        - stig_fips_now.stdout | default('') | trim != '1'
+        - not stig_fips_waits.stat.exists
+
+    - name: Look whether FIPS mode waits for a restart on Ubuntu
+      ansible.builtin.command:
+        argv: [pro, status, --format, json]
+      register: stig_fips_pro
+      changed_when: false
+      failed_when: false
+      when:
+        - stig_fips_mode | bool
+        - ansible_facts['os_family'] == 'Debian'
+
+    # It installs the FIPS kernel and libraries, which takes some minutes. On the controller
+    # the restarts of services wait for the reboot, as with the fixes above.
+    - name: Switch FIPS mode on with Ubuntu Pro
+      ansible.builtin.command:
+        argv: [pro, enable, fips-updates, --assume-yes]
+      environment: "{{ {'NEEDRESTART_SUSPEND': '1'} if stig_is_controller else {} }}"
+      register: stig_fips_ubuntu
+      changed_when: stig_fips_ubuntu.rc == 0
+      failed_when: false
+      when:
+        - stig_fips_mode | bool
+        - ansible_facts['os_family'] == 'Debian'
+        - stig_fips_now.stdout | default('') | trim != '1'
+        - >-
+          stig_fips_pro.rc != 0 or (stig_fips_pro.stdout | from_json).services | default([])
+          | selectattr('name', 'in', ['fips', 'fips-updates']) | selectattr('status', 'equalto', 'enabled') | list | length == 0
+
     # Before the reboot, so that they are here even when the machine does not come back.
     - name: Fetch the record of what each fix did to the controller
       ansible.builtin.fetch:
@@ -286,6 +376,22 @@
              ~ stig_failing['CAT I'] ~ ' of them CAT I.' if stig_failing and stig_report.failed_before is defined
              else 'The scan after it has no summary; read its HTML report.' }}
         stig_open: "{{ stig_report.next_counts | default({}) }}"
+        # What the content leaves to the machine's owner in CAT I, by the IDs that this scan still fails.
+        stig_cat_i: "{{ stig_report.failed_cat_i_ids | default([]) | join(' ') }}"
+        stig_fips_run: >-
+          {{ [stig_fips_el | default({}), stig_fips_ubuntu | default({})] | selectattr('rc', 'defined') | list | first | default({}) }}
+        stig_fips_off: >-
+          FIPS mode is off, which is CAT I, and the content leaves it to you. To have this job switch it on with the vendor's
+          tool, add "stig_fips_mode": true to its variable group. Chapter 9 says what to know first.
+        stig_fips_failed: >-
+          FIPS mode could not be switched on. The vendor's tool said:
+          {{ (stig_fips_run.stderr_lines | default([]) + stig_fips_run.stdout_lines | default([])) | last | default('nothing') }}
+        stig_fips_note: >-
+          {{ stig_fips_off if not stig_fips_mode | bool
+             else (stig_fips_failed if stig_fips_run.rc | default(0) != 0
+             else ('FIPS mode is switched on, and the scan after the restart still fails its rule. Look at /proc/sys/crypto/fips_enabled on the machine.'
+             if allow_reboot and not stig_is_controller
+             else 'FIPS mode is switched on and takes effect with the next restart.')) }}
         stig_next: >-
           {{ stig_open.authselect ~ ' fixes refused, because another product changed the PAM files. Do what chapter 9 says under '
              ~ 'Machines whose PAM files another product changed, then run STIG apply once more.' if stig_open.authselect | default(0)
@@ -295,6 +401,7 @@
         msg: >-
           {{ [inventory_hostname ~ ': vendor remediation applied ' ~ stig_reboot_note ~ '. ' ~ stig_counts, stig_next,
               'Check now, in a new session: log in, use sudo with your password, and open each application from another machine.']
+             + ([stig_fips_note] if stig_cat_i is search('RHEL-09-671010|UBTU-24-600030') else [])
              + ([stig_password_note] if stig_password_end else [])
              + ['What each fix did is in ' ~ ('remediate.html and remediate-again.html' if ansible_facts['os_family'] == 'RedHat'
                                               else 'remediate.log')

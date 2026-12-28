@@ -573,7 +573,7 @@ Read the plan. When it is what you expect, apply it:
 sudo bash controller/update-controller.sh --apply
 ```
 
-When its last lines name the Ansible runtime, Semaphore or its settings, as they do for `v1.17.0` on every controller installed earlier,
+When its last lines name the Ansible runtime, Semaphore or its settings, as they do for `v1.18.0` on every controller installed before `v1.17.0`,
 update those while no task runs:
 
 ```bash

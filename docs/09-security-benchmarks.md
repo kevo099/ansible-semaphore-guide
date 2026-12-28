@@ -721,23 +721,106 @@ the groups in this order:
 5. **Not checked.** Assess it by hand.
 
 The last message of an apply says how many rules failed before and after it, and whether
-a second one would close more. What stays open in CAT I is the same on every machine of a
-system, so decide it once for all:
+a second one would close more.
 
-- **FIPS mode,** except on Oracle Linux, whose fixes switch it on. On RHEL
-  `sudo fips-mode-setup --enable`, on Ubuntu Pro
-  `sudo pro enable fips-updates`, then a restart. On an Azure VM
-  [make the setting for Run Command first](platform-azure.md#optional-do-the-vendor-stig-lessons-on-azure-targets).
-- **The boot loader's password,** on Enterprise Linux its administrator name as well. The
-  content has no fix. Set them with the vendor's tools, or record one exception for all
-  machines whose console only administrators reach.
+### What the content leaves to you
+
+What stays open in CAT I is the same on every machine of a system. The vendors'
+content has no fix for it, because each rule needs something only you have: a
+password, or the decision to run in FIPS mode. The guide has a setting for the
+second, and STIG apply names it in its last message while its rule fails.
+
+- **FIPS mode,** except on Oracle Linux, whose fixes switch it on. Put
+  `"stig_fips_mode": true` in the
+  [variable group](settings.md#do-change-a-value-with-a-variable-group) of the
+  apply template. For the seeded templates that is **Allow required reboot**:
+
+  ```json
+  {
+    "allow_reboot": true,
+    "stig_fips_mode": true
+  }
+  ```
+
+  STIG apply then switches FIPS mode on with the vendor's own tool, after the
+  fixes: `fips-mode-setup --enable` on Enterprise Linux, `pro enable fips-updates`
+  on Ubuntu Pro. The job's one restart starts the machine in FIPS mode. On a
+  machine that is hardened already, run the apply once more with the setting.
+- **The boot loader's password,** on Enterprise Linux its administrator name as
+  well. The guide has no job for it. Set them with the vendor's tools, or record
+  [one exception](#leave-out-rules-you-have-an-accepted-exception-for) for all
+  machines whose console only administrators reach. The vendor's
+  `grub2-setpassword` asks at a terminal: started from a job, it ends with code 1
+  and writes nothing.
 - **Disk encryption,** on Enterprise Linux. Oracle's content counts it as failing, the
   others leave it undecided. Record how the disks are encrypted, for example by the
   cloud.
 
-In December 2026 one job with a restart took RHEL 9.9 from 258 failing rules to 11,
-Oracle Linux 9.8 from 267 to 25 and Ubuntu Pro 24.04 from 68 to 9, on machines with
-Entra ID login that were prepared as this page shows.
+Know this before you set `stig_fips_mode`:
+
+- **The vendors want FIPS mode chosen when a machine is installed.** Red Hat
+  [describes the later switch](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/switching-rhel-to-fips-mode_security-hardening)
+  and does not call its result validated: keys that exist already were made
+  without the validated modules. The STIG's check passes all the same. Ask
+  whoever accepts your reports which of the two they need.
+- **An application that uses an algorithm FIPS does not allow stops working.**
+  Try it on a Lab machine that runs the application.
+- **On Ubuntu it cannot be undone:** `pro` says so before it installs the FIPS
+  kernel and libraries, which takes some minutes.
+- **On an Azure VM**
+  [make the setting for Run Command first](platform-azure.md#optional-do-the-vendor-stig-lessons-on-azure-targets).
+
+Two more things make the vendor's fixes take, and the apply does both by itself:
+
+- **A second pass on Enterprise Linux,** which gets the rules that a package of
+  the first pass brought with it.
+- **Fresh package lists on Ubuntu.** The fixes install packages. With lists older
+  than the archive's last update, `apt` asks for versions that are gone, gets
+  `404 Not Found` and installs nothing, and `usg` goes on without a word. On such
+  a machine the audit service, chrony and four more packages were missing after
+  the fixes, and the scan said that 99 rules did not apply. With fresh lists it
+  said so of 8.
+
+In December 2026, with the setting, one apply with a restart left these open:
+
+| System | Failing before | Still in CAT I | Still open below CAT I |
+| --- | --- | --- | --- |
+| AlmaLinux 9.9 | 262 | The boot loader's two rules | 13: six separate file systems, the time server, authorized accounts, user namespaces, the SELinux context for `sudo`, certificates, and two SSH MAC lists |
+| Oracle Linux 9.8 | 258 | The boot loader's two rules and disk encryption | 14: six separate file systems, the time server and `chrony-wait`, authorized accounts, user namespaces, the SELinux context for `sudo`, mail for root, and two rules that fail for no fault of the machine: AIDE and password hashes |
+| Ubuntu Pro 24.04 | 63 | The boot loader's rule | 8: the firewall, the time server, smart cards, log file modes, a log server |
+
+On the AlmaLinux and Ubuntu machines the boot loader had a password by the time
+the setting ran, so their own scans passed its rules, and Ubuntu's 63 are counted
+without it. Where it has none the rules fail, as they did on Oracle Linux here.
+[The record](validation/2026-12-open-rules.md#what-one-apply-left-open) has each
+run.
+
+None of the vendors has a fix for these, and no job of the guide touches them:
+
+| Open rule | What it needs |
+| --- | --- |
+| Separate file systems for `/home`, `/tmp`, `/var`, `/var/log`, `/var/log/audit`, `/var/tmp` (`RHEL-09-231010` to `231035`, `OL09-00-000002` to `000007`) | Decided when the machine is built. Azure's RHEL image has the first three. Build the others into your image, or record an exception. |
+| Only authorized local accounts (`RHEL-09-411095`, `OL09-00-002501`) | Your list, as the value `var_accounts_authorized_local_users_regex` of [an exceptions file](#leave-out-rules-you-have-an-accepted-exception-for). |
+| No user namespaces (`RHEL-09-213105`, `OL09-00-002370`) | Not for a machine that runs containers. Elsewhere `user.max_user_namespaces = 0` in a file under `/etc/sysctl.d`. |
+| The SELinux context for `sudo` (`RHEL-09-431016`, `OL09-00-000066`) | `TYPE=sysadm_t ROLE=sysadm_r` in your sudo rules. Try it with one account first: it changes what an administrator may do. |
+| Certificates mapped to accounts (`RHEL-09-631015`, `OL09-00-000910`, `UBTU-24-400370`, `UBTU-24-100660`) | Only with smart cards. Without them, an exception. |
+| A time server with `server` lines (`RHEL-09-252020`, `OL09-00-002323`, `UBTU-24-600160`) | Your time source in `/etc/chrony.conf`, on Ubuntu `/etc/chrony/chrony.conf`, in place of the image's `pool` lines. |
+| Two name servers (`RHEL-09-252035`, `OL09-00-006003`) | A second DNS server. A cloud network hands out one. |
+| The firewall on Ubuntu (`UBTU-24-100310`, `UBTU-24-600200`) | `sudo ufw limit OpenSSH`, `sudo ufw allow` for each port that an application serves, then `sudo ufw enable`. The content does not switch it on, because that would end SSH. |
+| Log file modes on Ubuntu (`UBTU-24-700010`) | `apt` sets `/var/log/apt/history.log` to mode 644 again every time it runs, also for the Patch job. An exception. |
+| Audit records on another machine (`UBTU-24-900950`) | Your log server. |
+| Mail for root (`OL09-00-002405`) | The address of your administrators in `/etc/aliases`. |
+| `chrony-wait` on Oracle Linux (`OL09-00-002321`) | The fixes close chrony's network port, and the unit still asks it over the network: a drop-in for `chrony-wait.service` whose `chronyc` has no `-h 127.0.0.1,::1`. |
+| AIDE's database on Oracle Linux (`OL09-00-000300`) | Nothing: the database is built. Oracle Linux 9.8 has AIDE 0.19, whose settings file says `database_in`, and the content of December 2026 still looks for `database`. An exception until the content follows. |
+| Password hashes on Oracle Linux (`OL09-00-001080`) | Nothing is wrong with a hash: root is locked as `!!*`, a form that the check does not know. `sudo usermod -p '!!' root` writes the same lock in a form it knows, and the rule passes. |
+
+AlmaLinux 9.9, whose content is version 0.1.82, also fails the two rules about SSH's
+MAC lists, `RHEL-09-255070` and `RHEL-09-255075`. RHEL 9.9 with 0.1.83 passes them.
+
+On Azure, RHEL 9.9 with Entra ID login went from 258 failing rules to 11 before
+the setting existed: the three CAT I rules above, three file systems and five
+rows of this table. On RHEL 9.8 Red Hat's `fips-mode-setup --enable` was tried
+by itself, and Red Hat's scanner then passed `RHEL-09-671010`.
 
 ## Machines whose PAM files another product changed
 

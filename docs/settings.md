@@ -31,6 +31,7 @@ yours and stops when a release changes it as well.
 | `report_password_days` | `14` | Health report | Days left until the password of `svc_ansible` expires, from which a host needs attention. |
 | `report_units_shown` | `5` | Health report | How many failed units the report names. |
 | `report_attention_fails` | `false` | Health report | End the job in error when a host needs attention, after every host's report. Semaphore sends [its e-mail](16-semaphore-operations.md#check-recipients-and-delivery) only for a job that failed. |
+| `stig_fips_mode` | `false` | STIG apply | With `true`, the job also switches FIPS mode on with the vendor's own tool, after the fixes and before its restart. The content leaves that to you, except on Oracle Linux. [Chapter 9](09-security-benchmarks.md#what-the-content-leaves-to-you) says what to know first. |
 | `stig_profile_el` | `xccdf_org.ssgproject.content_profile_stig` | STIG audit and apply | The vendor profile on Enterprise Linux. |
 | `stig_usg_profile` | empty | STIG audit and apply | The profile `usg` uses on Ubuntu. Empty takes the STIG release that `usg list` shows, its latest; `stig-v1r1` stays with the first. |
 | `stig_content_file`, `stig_content_profile` | empty | STIG audit | A DISA SCAP benchmark from the lab folder's `content/` folder and its profile. The seeded **DISA SCAP file ·** groups set both. |
