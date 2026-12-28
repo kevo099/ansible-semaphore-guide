@@ -30,7 +30,8 @@ The whole upgrade is at most five steps, each described below:
 5. If you like, [move the jobs to the tabs that the pages name](task-tabs.md#organize-an-existing-project).
    The update keeps your layout: on a controller from before `v1.14.0` **Ping** stays on
    **Baseline**, and **Health report** and **Reboot one target** on **Operations**, where
-   the pages say **Checks** and **Reboot**.
+   the pages say **Checks** and **Reboot**. A tab that the update adds, **STIG · Oracle
+   Linux 9**, comes after your last one.
 
 A controller from a release before `v1.12.0` also gets new names, tabs and
 paths; [the last section](#coming-from-a-release-before-v1120) is for that one.

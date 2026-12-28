@@ -209,9 +209,11 @@ class ApplicationGuardTests(unittest.TestCase):
             # A virtual environment's python is a link to the system's own, and fapolicyd goes by the file behind a link.
             Path(work, "python").symlink_to("/bin/sh")
             Path(work, "current").symlink_to(application)
-            Path(work, "settings.json").touch()
+            for name in ("settings.json", "shop.db", "shop.log", "shop.pid"):
+                Path(work, name).touch()
             both = listing.read_text()
-            listing.write_text(f"{{ path={work}/python ; argv[]={work}/python {work}/current --config {work}/settings.json ; status=0/0 }}\n")
+            listing.write_text(f"{{ path={work}/python ; argv[]={work}/python {work}/current --config {work}/settings.json --db {work}/shop.db "
+                               f"--log {work}/shop.log --pid {work}/shop.pid ; status=0/0 }}\n")
             # The rest of the environment has to be trusted as well, also where the service starts it with python -m.
             self.assertEqual(files(active=3), [str(application), f"{work}/python"])
             listing.write_text(both)

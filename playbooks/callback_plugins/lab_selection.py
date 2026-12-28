@@ -41,6 +41,7 @@ class CallbackModule(CallbackBase):
 
     def v2_playbook_on_start(self, playbook):
         self.operation = None
+        self.unsure = []
         self.lock = None
         self.environment = None
 
@@ -134,6 +135,12 @@ class CallbackModule(CallbackBase):
             # Ordinary callback exceptions can be downgraded to warnings by Ansible.
             raise SystemExit("Cannot verify the lab preview. Check the runner's home and inventory settings.") from None
 
+    def v2_runner_on_unreachable(self, result):
+        # A connection that ends while chpasswd runs brings no answer back: the machine may have either password.
+        task, host = getattr(result, "task", None) or result._task, getattr(result, "host", None) or result._host
+        if self.operation == "password" and task.get_name() == "Set the password":
+            self.unsure.append(host.get_name())
+
     def v2_playbook_on_no_hosts_matched(self):
         if self.environment:
             raise SystemExit(f"Zero {self.environment} hosts selected. Check [{self.environment}:children], "
@@ -182,20 +189,29 @@ class CallbackModule(CallbackBase):
         """Semaphore holds one sudo password for all of them. Say which machines have the one that was typed."""
         # Setting the password is the only change that password.yml reports.
         done = [name for name in self.names if stats.changed.get(name)]
-        rest = [name for name in self.names if name not in done]
+        unsure = [name for name in self.names if name in self.unsure and name not in done]
+        rest = [name for name in self.names if name not in done and name not in unsure]
         silent = [name for name in rest if stats.dark.get(name)]
         message = "The password job stopped, and the error above says why. " if stats.failures or stats.dark else ""
-        if not rest:
+        if not rest and not unsure:
             message += (f"Every selected machine has the password you typed: {', '.join(done)}.\n"
                         "If it is the present one, nothing is left to do. If it is a new one, first run this job for every "
                         "other machine with the same Sudo Credentials, in Lab and in Prod. Then store it in Semaphore, "
                         "before any other job runs: under Key Store, or for the key Target sudo password on the "
                         "controller, in the guide's folder, with\n"
                         "    sudo python3.12 controller/lab-sudo.py --replace")
-        elif done:
-            message += (f"{', '.join(done)} got the password you typed, {', '.join(rest)} did not. Repair the cause, then "
-                        f"run the job again with the same password and Limit {self.limit_without(done)}. Store a new password "
-                        "in Semaphore only after that, because the job needs the former one until then.")
+        elif done or unsure:
+            message += (f"{', '.join(done)} got the password you typed" if done
+                        else "No machine is known to have the password you typed")
+            message += f", {', '.join(rest)} did not." if rest else "."
+            if unsure:
+                message += (f" {', '.join(unsure)} stopped answering while the password was being set there and may have "
+                            "either one: try sudo there with both before you go on.")
+            if rest:
+                message += (" Repair the cause, then run the job again with the same password and Limit "
+                            f"{self.limit_without(done + unsure)}.")
+            message += (" Store a new password in Semaphore only after that, because the job needs the former one until "
+                        "then.")
         else:
             message += "No machine was changed."
             if silent and len(silent) < len(self.names):

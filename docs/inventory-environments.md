@@ -43,6 +43,10 @@ sudo python3.12 -I controller/setup-inventories.py --plan
 ```
 
 Preview is the default. Check the project name, ID and proposed changes.
+The helper reads only the guide's own lines in `inventories/lab.ini`: the two
+system groups, `[lab:children]`, `[lab:vars]`, and host lines of the form
+`NAME ansible_host=ADDRESS`. At any other line it stops with
+`Unsupported entry in inventories/lab.ini at line N` and changes nothing.
 For a renamed project or duplicate project names, pass `--project-id` with
 the numeric ID from the project URL. For a lab folder other than
 `/opt/ansible-lab`, pass `--lab-dir` with its absolute path. Use the same

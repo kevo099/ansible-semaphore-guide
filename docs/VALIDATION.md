@@ -52,8 +52,8 @@ the Azure page.
 - FIPS mode on AlmaLinux and Rocky Linux targets. RHEL 9.9, Oracle Linux 9.8 and
   Ubuntu Pro 24.04 targets ran in it on [Azure](validation/2026-12-azure.md), and a
   RHEL 9.8 controller, as the row above says. The vendor STIG sets the crypto policy
-  `FIPS:STIG` with version 0.1.82 of the content and `FIPS` with 0.1.83. Only Oracle
-  Linux's fixes switch FIPS mode itself on.
+  `FIPS:STIG` with version 0.1.82 of the content and `FIPS` with 0.1.83. Oracle Linux's
+  fixes set `FIPS` with 0.1.82 as well, and only they switch FIPS mode itself on.
 - Chapter 9's manual CIS remediation (the packaged RHEL playbook and `usg fix`
   with a CIS profile), its reboot and after-scan. Vendor STIG remediation was
   applied only through `stig/apply.yml`.

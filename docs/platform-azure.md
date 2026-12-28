@@ -622,7 +622,7 @@ chapter 9 describes.
 as [the audit's list](09-security-benchmarks.md#the-seeded-stig-templates) says, and
 before you start the job. This block takes all disks of each VM you name in the
 second line. The names begin with the time in UTC, so every run makes new points. Two
-VMs took 42 seconds:
+VMs took 50 seconds:
 
 ```bash
 group=RESOURCE_GROUP point=$(date -u +%y%m%d-%H%M)
@@ -669,9 +669,9 @@ az disk create -g "$group" -n "$new" --location "$region" ${zone:+--zone "$zone"
   az vm start -g "$group" -n "$vm"
 ```
 
-A RHEL VM that did not start any more was back in two and a half minutes. Another
-took fourteen, because Azure waits for a VM that does not answer its request to stop:
-let `az vm deallocate` finish. The replaced disk stays in the resource group. Delete
+On a RHEL VM this took three and a half minutes, and two and a half the second time. On
+one with Trusted Launch it took fourteen, because Azure waits for a VM that does not
+answer its request to stop: let `az vm deallocate` finish. The replaced disk stays in the resource group. Delete
 it when the VM is fine.
 
 **With [Azure Backup](#do-back-up-with-azure-backup)** you need no snapshots. Start a
@@ -712,8 +712,7 @@ sudo systemctl disable --now mcelog; sudo systemctl reset-failed mcelog
 On Oracle Linux with [accelerated networking](https://learn.microsoft.com/azure/virtual-network/accelerated-networking-how-it-works),
 `NetworkManager-wait-online` waits a minute at every start for the second interface,
 which never gets an address of its own. This stops NetworkManager from connecting
-interfaces that have no configuration. In the test the next start took 15 seconds
-instead of 77:
+interfaces that have no configuration. In the test a start took 75 seconds without it:
 
 ```bash
 printf '[main]\nno-auto-default=*\n' | sudo tee /etc/NetworkManager/conf.d/90-azure.conf
@@ -786,7 +785,7 @@ and the third row had the two passes of the fixes that **STIG apply** makes sinc
 | RHEL 9.9, prepared as chapter 9 shows for Entra ID login | 258 → 11 |
 | RHEL 9.9 after DISA's own role | 81 → 14 |
 | Oracle Linux 9.8, one file system for everything | 267 → 25 |
-| Ubuntu Pro 24.04, `stig-v1r6` | 68 → 9 |
+| Ubuntu Pro 24.04, STIG V1R6 | 68 → 9 |
 
 The crypto policy was `FIPS` this time, and Oracle Linux was in FIPS mode afterwards.
 The last message of an apply says whether a second one would close more. Then work
@@ -823,8 +822,7 @@ az backup protection enable-for-vm -g "$group" --vault-name "vault-$region" \
 ```
 
 `EnhancedPolicy` is Azure's own; look at its times and its retention in the vault, and
-start the first backup there with **Backup now**. The first one of a RHEL VM took
-54 minutes.
+start the first backup there with **Backup now**.
 
 After the vendor's STIG the backups went on, on RHEL 9.9, in FIPS mode as well, and on
 Ubuntu Pro.
@@ -841,8 +839,8 @@ az storage account create -g "$group" -n "$storage" --location "$region" --sku S
 
 Then stop the VM, open its recovery points, and choose **Restore VM**, **Replace
 existing** and that storage account. When the job says `Completed`, start the VM: it stays
-stopped until then. A hardened RHEL VM was back after 24 minutes with its address, its
-applications, the sign-ins with Entra ID and Run Command.
+stopped until then. The restore of a hardened RHEL VM took 24 minutes, and after its start
+it had its address, its applications, the sign-ins with Entra ID and Run Command.
 [Chapter 10](10-recovery.md#after-going-back-to-an-earlier-point) says what to look at on a
 controller that went back.
 

@@ -67,7 +67,8 @@ sudo python3.12 -I controller/organize-tabs.py --plan
 The second command should report `No tab changes needed.` Refresh **Task
 Templates** and check **Checks**. The script adds no jobs or templates,
 runs no playbooks and leaves inventory, credentials, schedules and the **Prod**
-tab alone.
+tab alone, which can then stand before **Examples**. A tab that an update added
+at the end, such as **STIG · Oracle Linux 9**, moves to its place.
 It reuses existing tab IDs when renaming **Operations** to **Reboot** or
 **Lessons** to **Baseline**. An older project with only 12 templates keeps
 its single **STIG** tab. Only existing jobs are grouped.

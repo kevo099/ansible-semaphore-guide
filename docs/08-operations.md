@@ -65,7 +65,8 @@ manager's supported security-selection behavior.
 `serial: 1` applies the play to one host at a time. The run ends at the first
 host that fails, stops answering or refuses a new login after its updates, and
 the hosts after it are not touched. It also ends there when a service that ran
-before the updates has failed after them; the message names it. With different
+before the updates has failed after them; the message names it. A service that
+is only stopped, or that keeps starting again, does not count. With different
 sudo passwords, the beginner path remains separate single-target jobs.
 
 ### When one machine is off

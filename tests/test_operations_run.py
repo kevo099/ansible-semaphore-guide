@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # command holds what it prints: "systemctl", or "systemctl --state=failed" for a call with that argument.
 # With ".stderr" at its end it goes to standard error, and with ".fails" the command fails with it. The
 # machine is switched off while it has a file "off", which "chpasswd.last" makes when that command is done.
+# With "chpasswd.cuts" the connection ends while that command runs, after it has written the hash.
 COMMAND = '''#!{python}
 import ctypes
 import ctypes.util
@@ -71,6 +72,8 @@ if name == "chpasswd":
     shadow.write_bytes(line().split(b":", 1)[1])
     if (machine / "chpasswd.last").exists():
         (machine / "off").touch()
+    if (machine / "chpasswd.cuts").exists():
+        (machine / "cut").touch()
 for text in [*(name + " " + argument for argument in sys.argv[1:]), name]:
     if (machine / text).is_file():
         print((machine / text).read_text(), end="")
@@ -133,7 +136,13 @@ for argument; do machine=$command command=$argument; done
 if [ -e {shlex.quote(str(self.machines))}/"$machine"/off ]; then
   echo 'ssh: connect to host port 22: No route to host' >&2; exit 255
 fi
-exec env -i PATH="$PATH" HOME="$HOME" /bin/sh -c "$command"
+env -i PATH="$PATH" HOME="$HOME" /bin/sh -c "$command"
+code=$?
+if [ -e {shlex.quote(str(self.machines))}/"$machine"/cut ]; then
+  rm {shlex.quote(str(self.machines))}/"$machine"/cut; touch {shlex.quote(str(self.machines))}/"$machine"/off
+  echo 'Connection closed by remote host' >&2; exit 255
+fi
+exit $code
 """)
         (self.work / "ssh").chmod(0o755)
         self.inventory()
@@ -350,11 +359,26 @@ the key Target sudo password on the controller, in the guide's folder, with
                 self.assertNotIn("Gather operating-system facts", output)
 
     def test_a_password_in_a_file_of_the_inventory_is_refused(self):
-        self.inventory(web2="ansible_become_password=its-own")
+        # Each of the three names that the sudo plugin reads.
+        for variable in ("ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"):
+            with self.subTest(variable=variable):
+                self.inventory(web2=f"{variable}=its-own")
+                code, output = self.job()
+                self.assertNotEqual(code, 0)
+                self.assertIn("web2 has a sudo password of its own in the inventory", output)
+                self.assertEqual(self.calls(), [])
+
+    def test_sudo_switched_on_in_the_inventory_does_not_reach_the_proof(self):
+        """ansible_become=true beats the play's keyword. The proof then ran as root, with the former password."""
+        self.inventory(web1="ansible_become=true")
         code, output = self.job()
-        self.assertNotEqual(code, 0)
-        self.assertIn("web2 has a sudo password of its own in the inventory", output)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.holds(self.NEW), self.holds(self.FORMER)), (list(self.NAMES), []))
+        # As on every other machine: sudo to become root for chpasswd, then sudo once, for the proof.
+        calls = self.calls("passwd", "chpasswd", "sudo")
+        self.assertEqual(calls[6:], [f"{name} {command}" for name in self.NAMES for command in ("sudo", "chpasswd", "sudo")])
+        proof = [line for line in (self.machines / "calls").read_text().splitlines() if line.startswith("web1 sudo -k")]
+        self.assertEqual(len(proof), 1, proof)
 
     def test_a_run_that_stops_names_the_machines_that_are_done(self):
         self.answers("web2", **{"chpasswd.fails": "chpasswd: cannot lock /etc/passwd; try again later."})
@@ -387,6 +411,18 @@ the key Target sudo password on the controller, in the guide's folder, with
         self.assertNotEqual(code, 0)
         self.assertRegex(output, r"\[web2\]: UNREACHABLE!")
         self.assertIn("web1, web2 got the password you typed, web3 did not.", output)
+        self.assertEqual((self.holds(self.NEW), self.holds(self.FORMER)), (["web1", "web2"], ["web3"]))
+
+    def test_a_connection_that_ends_while_the_password_is_set_leaves_that_machine_open(self):
+        # The hash is written, and no answer comes back: nobody knows which password the machine has.
+        self.answers("web2", **{"chpasswd.cuts": ""})
+        code, output = self.job()
+        self.assertNotEqual(code, 0)
+        self.assertRegex(output, r"\[web2\]: UNREACHABLE!")
+        self.assertIn("web1 got the password you typed, web3 did not. web2 stopped answering while the password was being "
+                      "set there and may have either one: try sudo there with both before you go on. Repair the cause, then "
+                      "run the job again with the same password and Limit lab,!web1,!web2. Store a new password in "
+                      "Semaphore only after that, because the job needs the former one until then.", output)
         self.assertEqual((self.holds(self.NEW), self.holds(self.FORMER)), (["web1", "web2"], ["web3"]))
 
     def test_a_dry_run_looks_at_every_machine_and_sets_nothing(self):

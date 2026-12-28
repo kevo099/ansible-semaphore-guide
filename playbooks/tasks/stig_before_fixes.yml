@@ -86,7 +86,7 @@
 # Where one of the two runs already, the fixes leave its ports or its trusted files alone.
 # fapolicyd goes by the file that a link leads to. The Python of a virtual environment leads to a
 # file of a package, and then it is the rest of its folder that has to be trusted. It lets every
-# program read settings and keys, which a service also names in its command.
+# program read and write settings, keys, logs and data, which a service also names in its command.
 - name: Look for ports that other machines reach while no firewall runs
   ansible.builtin.shell: systemctl --quiet is-active firewalld || ss -Htlnp # noqa: command-instead-of-module
   register: stig_listening
@@ -100,7 +100,10 @@
     systemctl list-units --type=service --state=running --plain --no-legend | cut -d' ' -f1 |
       xargs systemctl show --property=ExecStart --value | tr ' ' '\n' | sed -n 's/^argv\[\]=//; /^\//p' | sort -u |
       while read -r file; do
-        case $file in *.json|*.y*ml|*.conf|*.cfg|*.cnf|*.ini|*.toml|*.xml|*.env|*.properties|*.pem|*.crt|*.key) continue;; esac
+        case $file in
+          /run/*|/var/run/*|/var/log/*|/dev/*|/proc/*|/sys/*|*.pid|*.log|*.lock|*.sock|*.db|*.sqlite|*.sqlite3) continue;;
+          *.json|*.y*ml|*.conf|*.cfg|*.cnf|*.ini|*.toml|*.xml|*.env|*.properties|*.pem|*.crt|*.key) continue;;
+        esac
         rpm -qf "$file" > /dev/null 2>&1 && continue
         noted=$(readlink -f -- "$file")
         if ! rpm -qf "$noted" > /dev/null 2>&1; then file=$noted
