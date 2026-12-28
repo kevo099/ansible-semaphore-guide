@@ -25,7 +25,12 @@ jobs:
       - name: Run the offline unit tests
         run: python -m unittest discover -s tests -v
       - name: Install the pinned Azure collection for the Azure examples (no SDK needed to check them)
-        run: ansible-galaxy collection install -r platforms/azure/requirements.yml
+        # From Galaxy. When Galaxy does not answer, the same version from the collection's own repository.
+        run: |
+          ansible-galaxy collection install -r platforms/azure/requirements.yml || {
+            version=$(awk '$1 == "version:" {print $2}' platforms/azure/requirements.yml)
+            ansible-galaxy collection install "git+https://github.com/ansible-collections/azure.git,v$version"
+          }
       - name: Check all lesson and example playbooks
         run: |
           for playbook in playbooks/*.yml playbooks/baseline/*.yml playbooks/patching/*.yml playbooks/operations/*.yml \
